@@ -42,10 +42,12 @@ and break. A shared field keeps both fragments and spray across waves,
 including spray from shield hits. Slow contacts merge after 90 ms, with
 120 ms for fine jets to separate. Faster contacts exchange momentum and
 spin. A sweep along the x axis skips distant pairs. The shield deflects
-debris without any additional damage. Local eddies turn the initial blast
-velocity. Two travelling waves carry the drops down the screen together
-at a mean flow of 32 game pixels per second. Larger drops react more slowly.
-Drops retain their size until collected, merged or fully offscreen.
+debris without any additional damage. A steep rebound glances sideways
+so a drop cannot balance on the crown. Local eddies turn the initial blast,
+and drag falls away over 0.85 seconds. Fragments keep their lateral momentum
+as a common downward acceleration bends their paths. The acceleration scales
+with viewport height. Fast drops stretch in their direction of travel.
+Drops retain their area until collected, merged or fully offscreen.
 Pause freezes the field and starting a new flight clears it.
 
 Enemy ships can absorb loose mercury long after the blast. Each moving hull, including individual stack levels

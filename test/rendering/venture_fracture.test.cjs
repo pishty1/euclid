@@ -106,21 +106,21 @@ test('a stretched bead overshoots, then rounds up under surface tension',()=>{
 
 test('hull and fine spray stay in play across waves until entirely outside the viewport',()=>{
   const world=field();
-  spill(world,fracture(hull(),3,0,-1,42,1),400,730,400,330,1,0,'#fff',0);
+  spill(world,fracture(hull(),3,0,-1,42,1),2500,4100,2500,1250,1,0,'#fff',0);
   const area=()=>world.bodies.reduce((s,p)=>s+p.radius**2,0);
   const original=area();
-  advance(world,6,800,800,16,[],800,800);
+  advance(world,6,2500,5800,16,[],5000,6000);
   assert.ok(world.bodies.some(p=>p.jet));
   assert.ok(world.bodies.some(p=>!p.jet));
   close(area(),original);
   assert.equal(world.bridges.length,0);
   const before=structuredClone(world);
-  advance(world,6,800,800,16,[],800,800);
+  advance(world,6,2500,5800,16,[],5000,6000);
   assert.deepEqual(world,before);
   resize(world,0.5,2);
   close(world.bodies[0].x,before.bodies[0].x/2);
   close(world.bodies[0].y,before.bodies[0].y*2);
-  advance(world,80,800,800,16,[],400,1600);
+  advance(world,16,1250,11800,16,[],2500,12000);
   assert.equal(world.bodies.length,0);
 });
 
@@ -144,22 +144,41 @@ test('mercury from different blasts can coalesce after the bridges have cleared'
   close(world.bodies[0].mass,18);
 });
 
-test('the shared current bends trajectories while carrying loose drops downstream',()=>{
+test('debris retains sideways momentum and accelerates past the old cruising speed',()=>{
   const world=field();
-  const beads=[100,120,300].map(x=>({x,y:50,vx:0,vy:0,angle:0,spin:0,
-    radius:3,mass:10,inertia:45,drag:0.98,born:0}));
+  const beads=[-1,1].map(dir=>({x:600+dir*40,y:250,vx:dir*105,vy:-45,
+    angle:0,spin:0,radius:3,mass:10,inertia:45,drag:0.98,born:0}));
   world.bodies.push(...beads);
-  const turns=new Set();
-  let separation=0;
-  for(let frame=1;frame<=300;frame++) {
-    advance(world,frame/60,700,700,36,[],800,800);
-    if(frame>60) {
-      turns.add(Math.sign(beads[0].vx));
-      separation=Math.max(separation,Math.abs(beads[0].vx-beads[2].vx));
-      assert.ok(beads.every(p=>p.vy>0));
-    }
+  advance(world,1,600,900,36,[],1220,1055);
+  const before=structuredClone(beads);
+  advance(world,2.5,600,900,36,[],1220,1055);
+  assert.equal(world.bodies.length,2);
+  for(const [i,p] of beads.entries()) {
+    close(p.vx,before[i].vx);
+    assert.ok(Math.abs(p.x-before[i].x)>30);
+    assert.ok(p.vy-before[i].vy>150);
   }
-  assert.equal(turns.size,2);
-  assert.ok(beads.every(p=>p.y>145 && p.y<260));
-  assert.ok(separation>8);
+});
+
+test('a vertical return deflects off the shield instead of balancing there',()=>{
+  const world=field();
+  const bead={x:600,y:200,vx:0,vy:0,angle:0,spin:0,
+    radius:5,mass:100,inertia:1250,drag:0.98,born:0};
+  world.bodies.push(bead);
+  advance(world,5,600,900,36,[],1220,1055);
+  assert.ok(Math.abs(bead.x-600)>40);
+  advance(world,10,600,900,36,[],1220,1055);
+  assert.equal(world.bodies.length,0);
+});
+
+test('repeated blasts leave the playfield even without an enemy collecting them',()=>{
+  const world=field(), image=hull();
+  for(let i=0;i<8;i++) {
+    const x=i%2?980:240;
+    spill(world,fracture(image,i,x-610,-500,55,1),610,930,x,340,1,0,'#fff',0);
+    advance(world,world.time+2,610,930,36,[],1220,1055);
+    assert.ok(world.bodies.length<110);
+  }
+  advance(world,world.time+9,610,930,36,[],1220,1055);
+  assert.equal(world.bodies.length,0);
 });

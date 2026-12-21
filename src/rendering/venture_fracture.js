@@ -240,25 +240,33 @@ function contacts(bodies,t) {
   }
 }
 
-// The blast curls the initial velocity without adding speed. Sample
-// eddies in space and game time so nearby drops share a wake. A large
-// bead's lower drag gives it more inertia as the current turns.
-function advect(p,t,age,step) {
-  const y=p.y-32*t;
-  if(age<0.85 && age>0.03) {
+// The expanding wake turns fragments and slows fine spray more than
+// heavy parcels. Once it disperses each piece coasts on its own heading.
+// The scrolling field accelerates them downscreen without steering them
+// all towards the same terminal velocity.
+function fly(p,t,age,step,pull) {
+  if(age<0.85) {
+    const wake=1-age/0.85;
+    const y=p.y-32*t;
     const swirl=Math.sin(p.x*0.067+y*0.047-5*t)+0.65*Math.sin(y*0.083-p.x*0.043+3*t);
-    const turn=swirl*3.7*(1-age/0.85)**2*step;
-    const c=Math.cos(turn), s=Math.sin(turn), vx=p.vx;
+    const turn=age>0.03 ? swirl*3.7*wake*wake*step : 0;
+    const damping=1-(1-p.drag)*wake;
+    const c=Math.cos(turn)*damping, s=Math.sin(turn)*damping, vx=p.vx;
     p.vx=vx*c-p.vy*s;
     p.vy=vx*s+p.vy*c;
   }
-  // Two travelling waves perpendicular to their flow give neighbouring
-  // beads different paths without jitter or a random walk off the board.
-  const a=Math.sin(0.027*p.x+0.038*y+1.8*t);
-  const b=Math.sin(0.061*y-0.044*p.x-2.5*t);
-  const flow=Math.min(1,Math.max(0,age-0.12)*2.5)*(1-p.drag);
-  p.vx=p.vx*p.drag+flow*(17*a+11*b);
-  p.vy=p.vy*p.drag+flow*(32-12*a+8*b);
+  p.vy+=pull*step*Math.min(1,Math.max(0,age-0.12)*2);
+}
+
+// Round out after the impact wobble, then stretch slightly along fast
+// trajectories. Use the same footprint for drawing and viewport exits.
+function stretch(p) {
+  const speed2=p.vx*p.vx+p.vy*p.vy;
+  // Let the impact oscillation pass through a round cross section
+  // before the long axis lines up with the flight direction.
+  const wobble=Math.abs(p.strain);
+  const slip=Math.min(0.38,speed2/350000)*Math.max(0,1-wobble/0.04);
+  return Math.max(0.56,Math.min(2.4,1+p.strain+slip));
 }
 
 // Advance to game time, preserving the unused fraction of a step. The
@@ -267,6 +275,8 @@ const hz=120, angularDamping=Math.exp(-0.85/hz);
 function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,height=Infinity) {
   world.time=time;
   const target=Math.floor(time*hz), bodies=world.bodies;
+  // Keep crossing times similar on short phones and tall desktops.
+  const pull=Number.isFinite(height)?Math.max(68,Math.min(180,height*0.115)):98;
   while(world.tick<target) {
     const t=++world.tick/hz;
     contacts(bodies,t);
@@ -279,9 +289,10 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
       const x=p.x, y=p.y;
       const age=t-(p.born||0), step=Math.min(1/hz,age);
       p.x+=p.vx*step; p.y+=p.vy*step; p.angle+=p.spin*step;
-      advect(p,t,age,step);
+      fly(p,t,age,step,pull);
       p.spin*=angularDamping;
-      const extent=p.radius*Math.max(1+p.strain,1/Math.max(0.56,1+p.strain));
+      const aspect=stretch(p);
+      const extent=p.radius*Math.max(aspect,1/aspect);
       if((Number.isFinite(width) && (p.x+extent<0 || p.y+extent<0 || p.x-extent>width || p.y-extent>height)) ||
          (targets?.length && absorb(targets,x,y,p.x,p.y,p.radius,time-t,step,p.colour))) {
         p.removed=true;
@@ -300,6 +311,13 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
         -slip/(1+p.mass*p.radius*p.radius/p.inertia)));
       p.vx+=nx*bounce-ny*friction; p.vy+=ny*bounce+nx*friction;
       p.spin-=friction*p.mass*p.radius/p.inertia;
+      // Redirect steep returns off the crown. Otherwise a centred bead
+      // bounces vertically forever under the steady downscreen pull.
+      if(ny<-0.85 && p.vy<0 && Math.abs(p.vx)<-0.45*p.vy) {
+        const speed=Math.hypot(p.vx,p.vy);
+        p.vx=Math.sign(p.vx||nx||p.spin||1)*speed*0.45;
+        p.vy=-Math.sqrt(speed*speed-p.vx*p.vx);
+      }
     }
     let n=0;
     for(const p of bodies)if(!p.removed)bodies[n++]=p;
@@ -338,8 +356,8 @@ function draw(ctx,renderer,world) {
   }
   for(const p of world.bodies) {
     if(p.removed)continue;
-    drop(ctx,renderer,p.x,p.y,p.angle,p.radius,
-      Math.max(0.56,Math.min(2.4,1+p.strain)),p.colour);
+    const angle=Math.abs(p.strain)>0.04?p.angle:Math.atan2(p.vy,p.vx);
+    drop(ctx,renderer,p.x,p.y,angle,p.radius,stretch(p),p.colour);
   }
 }
 
