@@ -11,6 +11,14 @@ async function combat(mobile, gpu) {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(useGPU => {
     if (!useGPU) Object.defineProperty(navigator, 'gpu', {value:undefined});
+    // Each physical piece has its own detached sprite. Count unique
+    // sprites to distinguish a single fracture from per-frame recreation.
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    window.pieces = new Set();
+    CanvasRenderingContext2D.prototype.drawImage = function(source, ...args) {
+      if (source instanceof HTMLCanvasElement && !source.isConnected) window.pieces.add(source);
+      return draw.call(this, source, ...args);
+    };
     // Read the first equation the game paints without relying on compiler names.
     const paint = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
@@ -40,15 +48,18 @@ async function combat(mobile, gpu) {
       const ctx = new OffscreenCanvas(100,100).getContext('2d');
       ctx.drawImage(img,0,0);
       const pixels = ctx.getImageData(0,0,100,100).data;
-      let n = 0;
+      let ring = 0, hull = 0;
       for (let i=0; i<10000; i++) {
         const r = Math.hypot(i%100-50, Math.floor(i/100)-50);
-        if (r>29 && r<46 && pixels[4*i+1]>175) n++;
+        if (r>29 && r<46 && pixels[4*i+1]>175) ring++;
+        if (r<22 && pixels[4*i]>100 && pixels[4*i+1]>145) hull++;
       }
-      return n;
+      return {ring, hull};
     }, frame.toString('base64'));
   }
-  assert.ok(await highlights() > 150, 'silver shield visible between shots');
+  const ship = await highlights();
+  assert.ok(ship.hull > 160, 'mercury hull visible inside the shield');
+  assert.ok(ship.ring > 150, 'silver shield visible between shots');
   const [a, op, b] = (await page.evaluate(() => window.firstEquation)).split(' ');
   const answer = {'+':Number(a)+Number(b), '−':a-b, '×':a*b, '/':a/b}[op];
   const travel = {'+':550, '−':220, '×':650, '/':750}[op];
@@ -60,7 +71,7 @@ async function combat(mobile, gpu) {
   assert.equal(await shields.textContent(), '◆3');
   await page.keyboard.press('p');
   await page.clock.runFor(1000);
-  assert.ok(await highlights() < 10, 'paused overlay is clear');
+  assert.ok((await highlights()).ring < 10, 'paused overlay is clear');
   assert.equal(await shields.textContent(), '◆3');
   await page.keyboard.press('p');
   await page.clock.runFor(travel);
@@ -69,8 +80,13 @@ async function combat(mobile, gpu) {
   await page.keyboard.press('Enter');
   await page.clock.runFor(100);
   assert.equal(await score.textContent(), '★0');
+  assert.equal(await page.evaluate(() => window.pieces.size), 0);
   await page.clock.runFor(165);
   assert.equal(await score.textContent(), '★110');
+  const count = await page.evaluate(() => window.pieces.size);
+  assert.ok(count >= 4 && count <= 8, 'one ship breaks into distinct plates');
+  await page.clock.runFor(200);
+  assert.equal(await page.evaluate(() => window.pieces.size), count);
   assert.equal(await layer.isVisible(), gpu);
   assert.deepEqual(errors, []);
   await page.close();

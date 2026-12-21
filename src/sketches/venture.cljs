@@ -6,6 +6,7 @@
             [viewport :as viewport]
             [menu :as menu]
             ["../rendering/venture_gpu.js" :as gpu]
+            ["../rendering/venture_fracture.js" :as fracture]
             ["../rendering/venture_audio.js" :as audio]
             ["../rendering/venture_controls.js" :as controls]))
 
@@ -371,6 +372,7 @@
   (let [width (q/width) height (.-innerHeight js/window)
         overlay (.querySelector js/document "#sketch canvas:not([data-venture-gpu])")]
     (assoc (new-game (merge (viewport-insets) {:width width :height height
+                     :hull-buffer (q/create-graphics 160 96)
                      :context (when overlay (.getContext overlay "2d"))
                      :gpu (when overlay (gpu/create (.getElementById js/document "sketch") overlay))
                      :lanes (max 2 (min 7 (int (/ width 160))))
@@ -462,10 +464,12 @@
           (assoc rewarded :wave-shield-earned? true) rewarded)))))
 
 (defn hit-effects [enemy effect]
-  (into [effect]
+  ;; Retain the artwork of each level until the projectile reaches it.
+  (into [(assoc effect :hull (assoc enemy :operation (or (:base-operation enemy) (:operation enemy))))]
         (map-indexed (fn [i step]
                        (assoc effect :target-id nil :points 0 :correct? false :silent? true
-                                     :operation (:operation step) :y-offset (* (- stack-spacing) (inc i))))
+                              :hull (assoc enemy :operation (:operation step) :operand (:operand step))
+                              :operation (:operation step) :y-offset (* (- stack-spacing) (inc i))))
                      (stack-steps enemy))))
 
 (defn fire-answer [state]
@@ -534,6 +538,7 @@
                                        (hit-effects enemy {:lane (:lane enemy) :progress (:progress enemy)
                                         :operation (or (:operation enemy) :add)
                                         :kind :hit :age 0 :target-id (:id enemy) :points 50
+                                        :power (if (= key "arc") 1.12 1.45)
                                         :duration (if (= key "arc") 0.24 0.38)})) victims))))))
 
 (defn handle-action [state key]
@@ -554,12 +559,14 @@
     (update state :input #(if (= % "0") key (str % key)))
     :else state))
 
-(defn advance-effects [effects dt]
+(declare advance-wreck)
+
+(defn advance-effects [{:keys [effects] :as state} dt]
   (doseq [effect effects
           :when (and (= :hit (:kind effect)) (not (:silent? effect)) (< (:age effect) (:duration effect))
                      (>= (+ (:age effect) dt) (:duration effect)))]
     (audio/play "blast" (name (:operation effect))))
-  (let [effects (mapv #(update % :age + dt) effects)
+  (let [effects (mapv #(advance-wreck state (update % :age + dt)) effects)
         impacts (count (filter #(and (= :incoming (:kind %)) (>= (:age %) (:duration %))) effects))]
     {:impacts impacts
      :effects (->> effects
@@ -620,7 +627,7 @@
         departed (filter #(escaped-enemy? state %) enemies)
         previews (filter #(= :preview (:memory-stage %)) departed)
         escaped (count (remove #(= :preview (:memory-stage %)) departed))
-        {:keys [effects impacts]} (advance-effects (:effects state) dt)
+        {:keys [effects impacts]} (advance-effects state dt)
         shields (max 0 (- (:shields state) escaped impacts))
         advanced (-> state
                      (assoc :enemies (filterv #(not (escaped-enemy? state %)) enemies) :shields shields :effects effects)
@@ -683,7 +690,7 @@
                   (case (:mode state)
                     :playing (update-aim (advance-game state dt) dt)
                     :over (-> state
-                              (assoc :effects (:effects (advance-effects (:effects state) dt)))
+                              (assoc :effects (:effects (advance-effects state dt)))
                               (update :flash #(max 0 (- % dt))))
                     state))]
       (when-let [controls (.getElementById js/document "venture-controls")]
@@ -732,25 +739,10 @@
     (let [py (mod (+ (* y (q/height)) (* (:clock state) depth 22)) (q/height))]
       (q/ellipse (* x (:width state)) py (* depth 2) (* depth 2)))))
 
-(defn draw-ship [state]
-  (let [x (ship-x state) y (ship-y state)
-        shot (last (filter #(and (= :hit (:kind %)) (not (:silent? %))) (:effects state)))
+(defn recoil [state]
+  (let [shot (last (filter #(and (= :hit (:kind %)) (not (:silent? %))) (:effects state)))
         kick (if shot (max 0 (- 1 (/ (:age shot) 0.15))) 0)]
-    (q/push-matrix) (q/translate x y) (q/rotate (:ship-angle state))
-    (q/no-stroke)
-    (q/fill 49 239 215 15)
-    (q/ellipse 0 0 88 88)
-    ;; Visual recoil only. Aim, muzzle position and shield stay anchored.
-    (q/translate 0 (* 4 kick kick))
-    (q/stroke 102 255 226)
-    (q/stroke-weight 1.5)
-    (q/fill 10 47 56)
-    (q/triangle 0 -24 -19 15 19 15)
-    (q/line 0 -8 0 10)
-    (q/no-stroke)
-    (q/fill 143 255 230 160)
-    (q/triangle -6 17 6 17 0 (+ 29 (* 4 (Math/sin (* (:clock state) 18)))))
-    (q/pop-matrix)))
+    (* kick kick)))
 
 (def enemy-styles
   {:memory {:color [130 203 255] :symbol "◇"}
@@ -846,8 +838,9 @@
     (q/translate x y)
     (q/rotate (* 0.045 (Math/sin (+ (* (:clock state) 1.8) (:id enemy)))))
     (q/no-stroke)
-    (apply q/fill (conj color 12))
-    (q/ellipse 0 0 64 64)
+    (when-not (:wreck? state)
+      (apply q/fill (conj color 12))
+      (q/ellipse 0 0 64 64))
     ;; Keep the operation's own color when targeting; use a mint ring instead.
     (when targeted?
       (q/no-fill)
@@ -871,8 +864,9 @@
       (apply q/stroke (conj color 230)) (q/stroke-weight 2)
       (q/line (+ (- r) 10) -16 (+ (- r) 22) -16)
       (q/line (- r 22) 16 (- r 10) 16))
-    (q/no-stroke) (q/text-size 18) (q/text-align :center :center)
-    (q/fill 231 247 250) (q/text label 0 0)
+    (when-not (:wreck? state)
+      (q/no-stroke) (q/text-size 18) (q/text-align :center :center)
+      (q/fill 231 247 250) (q/text label 0 0))
     (q/pop-matrix)
     (when (:memory-stage enemy)
       (q/text-size 9) (q/fill 166 216 255)
@@ -927,7 +921,8 @@
         pulse (+ 0.6 (* 0.4 (Math/pow (Math/sin (* (:clock state) 2)) 2)))]
     ;; Memory vessels are luminous beacons, with no armour or weapon silhouettes.
     (q/push-matrix) (q/translate x y) (q/no-stroke)
-    (apply q/fill (conj color (* 14 pulse))) (q/ellipse 0 0 (+ width 16) 70)
+    (when-not (:wreck? state)
+      (apply q/fill (conj color (* 14 pulse))) (q/ellipse 0 0 (+ width 16) 70))
     (q/fill (if recall? 17 5) (if recall? 13 25) (if recall? 34 29) 235)
     (if recall?
       (outline [[0 -30] [(/ width 2) 22] [(- (/ width 2)) 22]])
@@ -953,12 +948,13 @@
         (let [a (* (:clock state) 1.4) sx (* (/ (+ width 10) 2) (Math/cos a))
               sy (* 29 (Math/sin a))]
           (q/no-stroke) (apply q/fill (conj color 235)) (q/ellipse sx sy 4 4))))
-    (q/no-stroke) (q/text-align :center :center)
-    (q/text-size (if recall? 28 18)) (q/fill 234 250 250) (q/text label 0 0)
-    (q/text-size 10) (apply q/fill color)
-    (q/text (str (if recall? "RECALL " "REMEMBER ") (:memory-marker enemy)) 0 -44)
-    (q/text-size 9) (apply q/fill (conj color 200))
-    (q/text (if recall? "FIRE ANSWER" "LET PASS") 0 35)
+    (when-not (:wreck? state)
+      (q/no-stroke) (q/text-align :center :center)
+      (q/text-size (if recall? 28 18)) (q/fill 234 250 250) (q/text label 0 0)
+      (q/text-size 10) (apply q/fill color)
+      (q/text (str (if recall? "RECALL " "REMEMBER ") (:memory-marker enemy)) 0 -44)
+      (q/text-size 9) (apply q/fill (conj color 200))
+      (q/text (if recall? "FIRE ANSWER" "LET PASS") 0 35))
     (q/pop-matrix) (q/no-stroke)))
 
 (defn draw-enemy [state enemy targeted?]
@@ -980,7 +976,7 @@
 
 (def shield-radius 36)
 
-(defn shield-settings [state]
+(defn shield-settings [state kick]
   (when (and (= :playing (:mode state)) (not (:menu-visible? state)) (not (:audio-open? state)))
     (let [x (ship-x state) y (ship-y state)
           impact (last (filter #(= :ship-hit (:kind %)) (:effects state)))
@@ -997,7 +993,8 @@
           opacity (max 0 (min 1 (/ (- clearance 46) 22)))]
       (when (pos? opacity)
         #js [(/ (:flash state) 0.35) (min 1 (:shield-bloom state))
-             x y (:clock state) opacity (Math/sin angle) (- (Math/cos angle))]))))
+             x y (:clock state) opacity (Math/sin angle) (- (Math/cos angle))
+             (:ship-angle state) kick]))))
 
 (defn effect-points [state {:keys [lane kind y-offset] :as effect}]
   (let [ex (lane-x state lane) ey (+ (enemy-y state effect) (or y-offset 0))
@@ -1009,6 +1006,42 @@
         radius (if player? 24 (min shield-radius (* 0.5 (Math/hypot (- ex x) (- ey y)))))
         endpoint [(+ x (* radius (Math/sin angle))) (- y (* radius (Math/cos angle)))]]
     (if player? [endpoint [ex ey]] [[ex ey] endpoint])))
+
+(defn break-hull [state {:keys [hull y-offset power]} dx dy]
+  ;; Repaint just this hull into one reusable transparent buffer. Keep
+  ;; equations and ambient glows off the debris so they cannot look playable.
+  (let [buffer (:hull-buffer state)
+        enemy (if y-offset
+                (assoc hull :equation (str (:symbol (enemy-styles (:operation hull))) " " (:operand hull)))
+                hull)
+        snapshot (assoc state :wreck? true)
+        drift (* (:speed hull) (- (enemy-y state {:progress 1}) (enemy-y state {:progress 0})))]
+    (q/with-graphics buffer
+      (q/clear)
+      (q/push-matrix)
+      (q/text-font "monospace")
+      (q/translate (- 80 (lane-x state (:lane enemy))) (- 48 (enemy-y state enemy)))
+      (if (:memory-stage enemy)
+        (draw-memory-enemy snapshot enemy)
+        (draw-single-enemy snapshot enemy false))
+      (q/pop-matrix))
+    (fracture/create (aget buffer "canvas") (+ (:id hull) (or y-offset 0) (int (* (:clock state) 1000)))
+                     dx dy drift (or power 1))))
+
+(defn advance-wreck [state effect]
+  (let [elapsed (- (:age effect) (:duration effect))]
+    (if (and (= :hit (:kind effect)) (<= 0 elapsed 0.92))
+      (let [[[sx sy] [tx ty]] (effect-points state effect)
+            wreck (or (:wreck effect) (break-hull state effect (- tx sx) (- ty sy)))]
+        (assoc effect :wreck (fracture/advance wreck elapsed (- (ship-x state) tx)
+                                              (- (ship-y state) ty) shield-radius)))
+      effect)))
+
+(defn draw-wreckage [state]
+  (doseq [{:keys [wreck age duration] :as effect} (:effects state)
+          :when (and wreck (< (- age duration) 0.92))]
+    (let [[_ [x y]] (effect-points state effect)]
+      (fracture/draw (:context state) wreck x y (- age duration)))))
 
 (defn gpu-effect [state {:keys [age duration operation kind] :as effect}]
   (let [[[sx sy] [tx ty]] (effect-points state effect)]
@@ -1056,7 +1089,7 @@
             (q/no-fill) (apply q/stroke (conj color (* 220 fade))) (q/stroke-weight 1)
             (q/ellipse tx ty (* radius 2) (* radius 2))
             (q/ellipse tx ty (* radius 1.25) (* radius 1.25))
-            (doseq [i (range 24)]
+            (doseq [i (range 24) :when (or (= kind :ship-hit) (not (zero? (mod i 3))))]
               (let [angle (+ (* i 2.39996) (if (= operation :divide) (* blast-age 6) 0))
                     travel (* radius (+ 0.35 (* 0.1 (mod i 7))))
                     vx (+ (Math/cos angle) (* 0.46 ny)) vy (- (Math/sin angle) (* 0.46 nx))
@@ -1068,12 +1101,20 @@
                       (outline [[-4 0] [0 -2] [4 0] [0 2]]) (q/no-fill) (q/pop-matrix))
                   (q/line x y (+ x (* streak vx)) (+ y (* streak vy))))))))))))
 
-(defn draw-effects [state]
-  (let [effects (if (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state))) [] (:effects state))
-        shield (shield-settings state)]
-    (when-not (gpu/draw (:gpu state) (:width state) (:height state)
-                       (into-array (map #(gpu-effect state %) effects)) shield)
-      (when (and shield (:context state)) (gpu/drawShield (:context state) shield))
+(defn draw-combat [state]
+  (let [hidden? (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state)))
+        effects (if hidden? [] (:effects state))
+        kick (recoil state)
+        shield (shield-settings state kick)
+        rendered? (gpu/draw (:gpu state) (:width state) (:height state)
+                            (into-array (map #(gpu-effect state %) effects)) shield)]
+    (when-not hidden? (draw-wreckage state))
+    ;; When an equation passes over the player, draw the ship below it.
+    (when-not (and rendered? shield)
+      (gpu/drawShip (:context state) (ship-x state) (ship-y state) (:ship-angle state) kick (:clock state)))
+    (doseq [enemy (:enemies state)] (draw-enemy state enemy false))
+    (when-not rendered?
+      (when shield (gpu/drawShield (:context state) shield))
       (draw-effects-canvas (assoc state :effects effects)))))
 
 (defn draw-shield-gain [state]
@@ -1293,9 +1334,7 @@
   (q/ellipse-mode :center)
   (draw-background state)
   (draw-answer-readout state)
-  (draw-ship state)
-  (doseq [enemy (:enemies state)] (draw-enemy state enemy false))
-  (draw-effects state)
+  (draw-combat state)
   (draw-shield-gain state)
   (draw-special-launch state)
   (draw-hud state)

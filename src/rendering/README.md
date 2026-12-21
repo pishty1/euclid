@@ -14,10 +14,21 @@ its targets rather than drawing a complete beam before impact. Pausing freezes p
 travel and damage; replay clears pending shots. Canvas draws matching weapon
 patterns when WebGPU is unavailable. Arithmetic, scoring, and damage stay on the
 CPU; the combat readout identifies the effect renderer.
-The player ship tracks the typed-answer target and holds its firing heading after
-the answer clears. Shots originate at its rotated nose. Enemy hulls have distinct
-armour panels and glowing weapon mounts. Hit effects combine an initial flash,
-two shockwaves, sparks, and tumbling shards, with 64 GPU sprites per impact.
+The player ship turns when it fires and holds its heading after the answer
+clears. Shots originate at its rotated nose. A WebGPU distance field forms
+the hull, swept wings and cockpit with animated mercury reflections. Canvas
+draws a gradient version when WebGPU is unavailable or the ship must pass
+beneath an equation.
+
+On impact each enemy hull is redrawn without the equation in a reusable
+transparent buffer. Distorted Voronoi cells split its artwork into up to
+eight rigid pieces. Pixel coverage determines mass, centre and inertia.
+The pieces inherit flight velocity and the shot impulse. Opposing forces
+at shared cracks spin the pieces apart. The simulation runs at 120 Hz
+on game time with drag, friction and a circular shield collider. Debris
+does not damage ships or interact with other debris. Both renderers use
+the same fragments behind the remaining equations, sparks and shockwaves.
+Run `node --test test/rendering/venture_fracture.test.cjs` for the physics checks.
 
 The mercury shield uses a small WebGPU quad around the player. Ripples,
 reflections and orbiting droplets follow the game clock. Incoming shots strike
@@ -29,7 +40,7 @@ These effects do not change hit timing, damage or targeting.
 
 With a production build served locally, run
 `EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
-using Playwright and Chrome with WebGPU. The test checks shield visibility,
+using Playwright and Chrome with WebGPU. The test checks the ship, shield and fracture sprites,
 pausing in flight, damage and score timing on desktop and emulated mobile,
 including mobile with WebGPU disabled.
 

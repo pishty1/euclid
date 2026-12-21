@@ -1,6 +1,6 @@
-// Transparent combat layer: ship/enemies, text, and gameplay stay in Quil.
+// Transparent combat layer: enemies, text, and gameplay stay in Quil.
 const shader=`
-struct Settings { viewport: vec2f, hit: f32, gain: f32, shield: vec4f, impact: vec2f }
+struct Settings { viewport: vec2f, hit: f32, gain: f32, shield: vec4f, impact: vec2f, motion: vec2f }
 struct Effect { ends: vec4f, info: vec4f }
 @group(0) @binding(0) var<uniform> settings: Settings;
 @group(0) @binding(1) var<storage,read> effects: array<Effect>;
@@ -69,6 +69,54 @@ fn silver(p:vec2f,t:f32,slope:vec2f,depth:f32,width:f32,gain:f32,hit:f32)->vec3f
  let glow=0.24*exp(-0.24*abs(d));
  return vec4f(mix(vec3f(0.2,0.95,0.86),metal,cover),max(cover,glow)*v.info.y);
 }
+// The hull itself is a distance field. Fuse a tapered keel and swept
+// wings, then light the surface with the same reflections as the shield.
+@vertex fn shipVertex(@builtin(vertex_index) i:u32)->Vertex {
+ let s=settings.shield;
+ let angle=settings.motion.x;
+ let kick=settings.motion.y;
+ var v:Vertex;
+ v.uv=corner(i)*32.;
+ let local=v.uv+vec2f(0.,kick*4.);
+ let right=vec2f(cos(angle),sin(angle));
+ v.position=clip(s.xy+right*local.x+vec2f(-right.y,right.x)*local.y);
+ v.info=vec4f(s.z,kick,settings.hit,settings.gain);
+ v.extra=vec2f(0.);
+ return v;
+}
+fn taper(p:vec2f,a:vec2f,b:vec2f,ra:f32,rb:f32)->f32 {
+ let ab=b-a;
+ let h=clamp(dot(p-a,ab)/dot(ab,ab),0.,1.);
+ return length(p-a-h*ab)-mix(ra,rb,h);
+}
+@fragment fn shipMetal(v:Vertex)->@location(0) vec4f {
+ let p=v.uv;
+ let t=v.info.x;
+ let kick=v.info.y;
+ let pulse=sin(p.y*0.36-3.*t);
+ let side=vec2f(abs(p.x),p.y);
+ let nose=taper(side,vec2f(0.,-23.),vec2f(0.,6.),1.5,9.2);
+ let wing=taper(side,vec2f(3.,-2.),vec2f(19.,15.+pulse),8.,2.1);
+ let bridge=max(0.,4.-abs(nose-wing));
+ let d=min(nose,wing)-bridge*bridge/16.+0.48*pulse+0.3*sin(0.45*p.x+2.*t);
+ // Rounded bevels and a moving ridge through the broad centre.
+ let relief=d+1.2*sin(p.x*0.28+p.y*0.18+t*2.)+0.65*cos(p.y*0.35-t*3.);
+ let slope=vec2f(dpdx(relief),dpdy(relief));
+ let depth=max(-6.,d*0.63-0.75);
+ var metal=0.5*(silver(p,t,slope,depth-0.47,8.,v.info.w,v.info.z*0.5)
+                +silver(p,t,slope,depth+0.47,8.,v.info.w,v.info.z*0.5));
+ metal=mix(metal,vec3f(0.65,0.8,0.9),0.2);
+ metal+=vec3f(0.3,0.75,0.68)*(1.-smoothstep(0.,1.6,abs(d)));
+ // Recessed canopy and two hot engine ports follow the local heading.
+ let glass=length((p-vec2f(0.,-3.))*vec2f(1.,0.47));
+ let canopy=mix(vec3f(0.02,0.11,0.17),vec3f(0.3,1.,0.89),smoothstep(-6.,4.,p.y));
+ metal=mix(metal,canopy,1.-smoothstep(2.4,3.4,glass));
+ let jet=vec2f(side.x-4.,(p.y-12.)/(2.4+0.35*pulse+kick));
+ let thrust=exp(-dot(jet,jet)*0.19)*smoothstep(8.,13.,p.y);
+ let cover=1.-smoothstep(-0.65,0.65,d);
+ let light=vec3f(0.28,1.,0.87)*(thrust+0.16*exp(-0.4*abs(d)));
+ return vec4f(mix(vec3f(0.28,1.,0.87),metal+light,cover),max(cover,light.g));
+}
 @vertex fn boltVertex(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->Vertex {
  let e=effects[instance];
  let delta=e.ends.zw-e.ends.xy;
@@ -130,7 +178,8 @@ fn gaussian(x:f32)->f32 {return exp(-x*x);}
 }
 @vertex fn blastVertex(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->Vertex {
  let e=effects[instance/64u];let seed=instance%64u;
- let age=select(e.info.x-e.info.y,e.info.x,e.info.w>1.5); let visible=e.info.w!=1. && age>=0. && age<1.1;
+ let age=select(e.info.x-e.info.y,e.info.x,e.info.w>1.5); let visible=e.info.w!=1. && age>=0. && age<1.1
+   && (e.info.w>1.5 || seed<2u || (seed<42u && seed%3u!=0u));
  let op=e.info.z;let angle=f32(seed)*2.39996+op*0.8;
  let travel=(1.-exp(-max(0.,age)*3.5))*(22.+f32(seed%9u)*11.);
  var offset=vec2f(cos(angle),sin(angle))*(6.+travel);
@@ -203,8 +252,9 @@ function create(host,overlay){
    const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
    const blend={color:{srcFactor:'src-alpha',dstFactor:'one',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};
    const pipeline=(vertex,fragment)=>device.createRenderPipelineAsync({layout:pipelineLayout,vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format,blend}]},primitive:{topology:'triangle-list'}});
-   [r.shield,r.bolts,r.blasts]=await Promise.all([
-     pipeline('shieldVertex','mercury'),pipeline('boltVertex','boltLight'),pipeline('blastVertex','blastLight')
+   [r.shield,r.ship,r.bolts,r.blasts]=await Promise.all([
+     pipeline('shieldVertex','mercury'),pipeline('shipVertex','shipMetal'),
+     pipeline('boltVertex','boltLight'),pipeline('blastVertex','blastLight')
    ]);
    if(r.stopped)return;
    r.settings=new Float32Array(12);r.effects=new Float32Array(256*8);
@@ -224,7 +274,10 @@ function draw(r,width,height,effects,shield){
    const device=r.device;device.queue.writeBuffer(r.uniform,0,r.settings);if(count)device.queue.writeBuffer(r.storage,0,r.effects,0,count*8);
    const encoder=device.createCommandEncoder();const pass=encoder.beginRenderPass({colorAttachments:[{view:r.context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
    pass.setBindGroup(0,r.group);
-   if(shield){pass.setPipeline(r.shield);pass.draw(6);}
+   if(shield){
+     pass.setPipeline(r.shield);pass.draw(6);
+     pass.setPipeline(r.ship);pass.draw(6);
+   }
    if(count){pass.setPipeline(r.bolts);pass.draw(6,count);pass.setPipeline(r.blasts);pass.draw(6,count*64);}
    pass.end();device.queue.submit([encoder.finish()]);r.canvas.style.display='block';return true;
  }catch(_){dispose(r);return false;}
@@ -259,5 +312,36 @@ function drawShield(ctx, [hit,gain,x,y,time,opacity,ix,iy]){
  ctx.beginPath();ctx.arc(Math.cos(angle)*orbit,Math.sin(angle)*orbit,3.8,0,2*Math.PI);ctx.fill();
  ctx.restore();
 }
+// Silver swept wings for Canvas and for frames where the ship needs
+// to sit beneath an approaching equation on the Quil layer.
+function drawShip(ctx, x, y, angle, kick, time) {
+ ctx.save();
+ ctx.translate(x,y);
+ ctx.rotate(angle);
+ ctx.translate(0,kick*4);
+ const pulse=Math.sin(time*3);
+ const silver=ctx.createLinearGradient(-13,-8,13,4+pulse*3);
+ silver.addColorStop(0,'#4a7287');
+ silver.addColorStop(0.23,'#efffff');
+ silver.addColorStop(0.42,'#406075');
+ silver.addColorStop(0.61,'#ffffff');
+ silver.addColorStop(0.76,'#426579');
+ silver.addColorStop(1,'#b9f9f4');
+ for (const sign of [-1,1]) {
+   ctx.fillStyle='#73ffdfaa';
+   ctx.beginPath();ctx.moveTo(sign,9);ctx.lineTo(7*sign,10);
+   ctx.lineTo(4*sign,23+pulse*2+kick*3);ctx.fill();
+ }
+ ctx.fillStyle=silver;ctx.strokeStyle='#94ffea';ctx.lineWidth=1;
+ ctx.beginPath();ctx.moveTo(0,-24);
+ ctx.bezierCurveTo(4,-22,4,-9,10,-3);
+ ctx.quadraticCurveTo(30,24+pulse,12,14);
+ ctx.quadraticCurveTo(0,10,-12,14);
+ ctx.quadraticCurveTo(-30,24+pulse,-10,-3);
+ ctx.bezierCurveTo(-4,-9,-4,-22,0,-24);
+ ctx.fill();ctx.stroke();
+ ctx.fillStyle='#0a4753';ctx.beginPath();ctx.ellipse(0,-3,3,6,0,0,Math.PI*2);ctx.fill();ctx.stroke();
+ ctx.restore();
+}
 function status(r){return r && !r.stopped?r.label:'Canvas';}
-module.exports={create,draw,drawShield,status,dispose};
+module.exports={create,draw,drawShield,drawShip,status,dispose};

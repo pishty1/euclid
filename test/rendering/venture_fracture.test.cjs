@@ -1,0 +1,59 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {fracture, advance} = require('../../src/rendering/venture_fracture.js');
+
+function hull() {
+  const width=128, height=64, data=new Uint8ClampedArray(width*height*4);
+  for (let i=0; i<width*height; i++) {
+    const x=Math.abs(i%width-64), y=Math.abs(Math.floor(i/width)-32);
+    if (x<42 && y<16) data[4*i+3]=255;
+    else if (x<52 && y<8) data[4*i+3]=128;
+  }
+  return {width, height, data};
+}
+const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6, a+' != '+b);
+
+test('fractures interlock with no missing or duplicated hull pixels', () => {
+  const image=hull();
+  const pieces=fracture(image,37,-2,-7,41,1).bodies;
+  const indices=pieces.flatMap(p=>p.pixels).sort((a,b)=>a-b);
+  const visible=Array.from({length:image.width*image.height},(_,i)=>i)
+    .filter(i=>image.data[4*i+3]);
+  assert.deepEqual(indices,visible);
+  assert.ok(pieces.length>=5 && pieces.length<=8);
+  assert.ok(pieces.every(p=>p.mass>0 && p.inertia>0 && p.edges.length>0));
+});
+
+test('fracture forces conserve total linear and angular momentum after the shot', () => {
+  for (const [dx,dy] of [[3,-4],[-3,-4],[0,0]]) {
+    const {bodies}=fracture(hull(),9,dx,dy,42,1.45);
+    const vx=145*dx/5, vy=42+145*(dy ? dy/5 : -1);
+    const sum=fn=>bodies.reduce((s,p)=>s+fn(p),0);
+    close(sum(p=>p.mass*(p.vx-vx)),0);
+    close(sum(p=>p.mass*(p.vy-vy)),0);
+    close(sum(p=>p.inertia*p.spin+p.mass*(p.x*(p.vy-vy)-p.y*(p.vx-vx))),0);
+    assert.ok(bodies.some(p=>Math.abs(p.spin)>1));
+  }
+});
+
+test('the same game time produces identical debris at 30 and 120 fps', () => {
+  function run(fps) {
+    const wreck=fracture(hull(),3,0,-1,42,1);
+    for (let i=1; i<=fps/2; i++) advance(wreck,i/fps,0,120,36);
+    return wreck;
+  }
+  const wreck=run(30);
+  assert.deepEqual(wreck,run(120));
+  const before=structuredClone(wreck);
+  advance(wreck,0.5,0,120,36);
+  assert.deepEqual(wreck,before);
+});
+
+test('an oblique shield collision rebounds with energy loss and spin', () => {
+  const p={x:0,y:-42,radius:6,mass:40,inertia:720,vx:35,vy:100,angle:0,spin:0};
+  const energy=()=>p.mass*(p.vx*p.vx+p.vy*p.vy)+p.inertia*p.spin*p.spin;
+  const initial=energy();
+  advance({tick:0,bodies:[p]},1/120,0,0,36);
+  close(Math.hypot(p.x,p.y),42);
+  assert.ok(p.vy<0 && p.spin!==0 && energy()<initial);
+});
