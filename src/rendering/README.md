@@ -20,6 +20,13 @@ the hull, swept wings and cockpit with animated mercury reflections. Canvas
 draws a gradient version when WebGPU is unavailable or the ship must pass
 beneath an equation.
 
+A WebGPU shader renders six brushed metal finishes into one texture at startup.
+The four arithmetic ships, stacked ships and both memory beacons sample this
+texture through their hull shapes. Highlights move with the game clock and
+stop on pause. The equation sits on a dark panel to keep it readable.
+Canvas gradients provide the finish while the shader loads or when WebGPU
+is unavailable.
+
 On impact each enemy hull is redrawn without the equation in a reusable
 transparent buffer. Distorted Voronoi cells split the armour into up to
 26 pieces for a direct hit, 29 for Twin Arc or 38 for Nova. Small chips
@@ -45,7 +52,7 @@ These effects do not change hit timing, damage or targeting.
 
 With a production build served locally, run
 `EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
-using Playwright and Chrome with WebGPU. The test checks the ship, shield and fracture sprites,
+using Playwright and Chrome with WebGPU. The test checks the ship, shield, moving armour highlights and fracture sprites,
 pausing in flight, damage and score timing on desktop and emulated mobile,
 including mobile with WebGPU disabled.
 

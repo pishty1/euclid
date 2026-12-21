@@ -14,9 +14,13 @@ async function combat(mobile, gpu) {
     // Count the unique base rectangles in a hull's sprite sheet. Multiple
     // passes for glowing edges must not inflate the fragment count.
     const draw = CanvasRenderingContext2D.prototype.drawImage;
+    window.reflections = new Set();
     window.pieces = new Set();
     window.atlases = new Set();
     CanvasRenderingContext2D.prototype.drawImage = function(source, ...args) {
+      if (source instanceof HTMLCanvasElement && source.width===256 && source.height===576) {
+        window.reflections.add(args[0]);
+      }
       if (source instanceof HTMLCanvasElement && !source.isConnected && args[1]===1) {
         window.atlases.add(source);
         window.pieces.add(args[0]);
@@ -61,6 +65,8 @@ async function combat(mobile, gpu) {
       return {ring, hull};
     }, frame.toString('base64'));
   }
+  const reflections = await page.evaluate(() => window.reflections.size);
+  assert.equal(reflections>10, gpu, 'WebGPU samples the moving metal finish');
   const ship = await highlights();
   assert.ok(ship.hull > 160, 'mercury hull visible inside the shield');
   assert.ok(ship.ring > 150, 'silver shield visible between shots');

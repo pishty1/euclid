@@ -6,6 +6,7 @@
             [viewport :as viewport]
             [menu :as menu]
             ["../rendering/venture_gpu.js" :as gpu]
+            ["../rendering/venture_armour.js" :as armour]
             ["../rendering/venture_fracture.js" :as fracture]
             ["../rendering/venture_audio.js" :as audio]
             ["../rendering/venture_controls.js" :as controls]))
@@ -757,60 +758,7 @@
   (doseq [[x y] points] (q/vertex x y))
   (q/end-shape :close))
 
-(defn draw-enemy-body [operation clock id]
-  ;; Each operation has a distinct hull, armour layout, and weapon mounts.
-  (let [color (:color (get enemy-styles operation (:add enemy-styles)))
-        plate! (fn [points]
-                 (q/fill 13 26 39) (apply q/stroke (conj color 220))
-                 (q/stroke-weight 1.2) (outline points))
-        glow! (fn [x y radius]
-                (q/no-stroke) (apply q/fill (conj color 22))
-                (q/ellipse x y (* radius 3) (* radius 3))
-                (apply q/fill (conj color (+ 150 (* 70 (Math/sin (+ (* clock 5) id))))))
-                (q/ellipse x y radius radius))]
-    (case operation
-      (:memory :memory-shadow)
-      (do
-        (plate! [[0 -28] [24 0] [0 28] [-24 0]])
-        (plate! [[0 -17] [14 0] [0 17] [-14 0]])
-        (q/no-fill) (apply q/stroke (conj color 130))
-        (q/ellipse 0 0 58 58)
-        (doseq [[x y] [[0 -24] [20 0] [0 24] [-20 0]]] (glow! x y 4)))
-      :add
-      (do
-        (plate! [[-7 -22] [7 -22] [10 -10] [23 -7] [26 0] [23 7] [10 10]
-                 [7 24] [-7 24] [-10 10] [-23 7] [-26 0] [-23 -7] [-10 -10]])
-        (doseq [[x y] [[0 -16] [18 0] [0 18] [-18 0]]]
-          (q/no-fill) (apply q/stroke (conj color 120)) (q/ellipse x y 10 10)
-          (glow! x y 4))
-        (plate! [[-9 -9] [9 -9] [9 9] [-9 9]]))
-      :subtract
-      (do
-        (plate! [[-28 -5] [-18 -16] [-6 -9] [0 -13] [6 -9] [18 -16] [28 -5]
-                 [20 9] [7 13] [5 24] [-5 24] [-7 13] [-20 9]])
-        (doseq [sign [-1 1]]
-          (plate! [[(* sign 8) -6] [(* sign 20) -10] [(* sign 23) 2] [(* sign 8) 6]])
-          (glow! (* sign 15) -12 3))
-        (q/stroke-weight 2) (apply q/stroke color)
-        (q/line -2 11 -2 24) (q/line 2 11 2 24))
-      :multiply
-      (do
-        (doseq [[sx sy] [[-1 -1] [1 -1] [-1 1] [1 1]]]
-          (plate! (mapv (fn [[x y]] [(* sx x) (* sy y)])
-                        [[6 4] [19 9] [25 24] [12 19] [4 6]]))
-          (glow! (* sx 18) (* sy 17) 4))
-        (plate! [[0 -12] [12 0] [0 12] [-12 0]]))
-      :divide
-      (let [spread (+ 16 (* 1.5 (Math/sin (+ (* clock 2) id))))]
-        (q/stroke-weight 2) (apply q/stroke (conj color 120))
-        (q/line 0 (- spread) 0 spread)
-        (doseq [y [(- spread) spread]]
-          (plate! [[-8 (- y 7)] [8 (- y 7)] [11 y] [8 (+ y 7)] [-8 (+ y 7)] [-11 y]])
-          (glow! 0 y 5))
-        (plate! [[-24 0] [-15 -7] [15 -7] [24 0] [15 7] [-15 7]])
-        (q/stroke-weight 1) (apply q/stroke color)
-        (q/line -19 0 -10 0) (q/line 10 0 19 0))
-      nil)))
+(defn css-color [rgb] (str "rgb(" (str/join "," rgb) ")"))
 
 (defn readable-label-x [state x y width]
   ;; Keypads sit above the canvas: move covered equations into the clear centre.
@@ -827,54 +775,26 @@
 
 (defn draw-single-enemy [state enemy targeted?]
   (let [x (lane-x state (:lane enemy)) y (enemy-y state enemy)
-        operation (case (:memory-stage enemy) :preview :memory :echo :memory-shadow (:operation enemy))
-        {:keys [color symbol]} (get enemy-styles operation (:add enemy-styles))
+        operation (:operation enemy)
+        {:keys [color symbol]} (get enemy-styles operation)
         label (or (:equation enemy) symbol)
         _ (q/text-size 18)
-        label-width (q/text-width label)
-        core-width (max 64 (+ label-width 28))
-        hull-scale (max 1.5 (min 2.5 (/ core-width 48)))]
+        core-width (max 64 (+ (q/text-width label) 28))]
     (q/push-matrix)
     (q/translate x y)
-    (q/rotate (* 0.045 (Math/sin (+ (* (:clock state) 1.8) (:id enemy)))))
     (q/no-stroke)
     (when-not (:wreck? state)
       (apply q/fill (conj color 12))
       (q/ellipse 0 0 64 64))
-    ;; Keep the operation's own color when targeting; use a mint ring instead.
     (when targeted?
-      (q/no-fill)
-      (q/stroke 133 255 227 220)
-      (q/stroke-weight 1.5)
+      (q/no-fill) (q/stroke 133 255 227 220) (q/stroke-weight 1.5)
       (q/ellipse 0 0 64 64))
-    (apply q/stroke (conj color 230))
-    (q/stroke-weight 1.4)
-    (q/fill 5 17 26 235)
-    (q/scale hull-scale 1)
-    (draw-enemy-body operation (:clock state) (:id enemy))
-    (q/pop-matrix)
-    ;; A broad armoured cockpit leaves an uninterrupted space for the equation.
-    ;; Weapon mounts remain outside it, rather than crossing the digits.
-    (q/push-matrix) (q/translate x y)
-    (let [r (/ core-width 2)]
-      (q/stroke-weight 1) (apply q/stroke (conj color 155)) (q/fill 6 19 29 255)
-      (outline [[(+ (- r) 8) -16] [(- r 8) -16] [r -8] [r 8]
-                [(- r 8) 16] [(+ (- r) 8) 16] [(- r) 8] [(- r) -8]])
-      ;; Short illuminated edge strips frame the cockpit without touching text.
-      (apply q/stroke (conj color 230)) (q/stroke-weight 2)
-      (q/line (+ (- r) 10) -16 (+ (- r) 22) -16)
-      (q/line (- r 22) 16 (- r 10) 16))
+    (armour/drawHull (:context state) (:gpu state) (:id (weapons operation))
+                     (css-color color) core-width (:clock state) (:id enemy))
     (when-not (:wreck? state)
-      (q/no-stroke) (q/text-size 18) (q/text-align :center :center)
+      (q/no-stroke) (q/text-align :center :center)
       (q/fill 231 247 250) (q/text label 0 0))
-    (q/pop-matrix)
-    (when (:memory-stage enemy)
-      (q/text-size 9) (q/fill 166 216 255)
-      (q/text (str (if (= :preview (:memory-stage enemy)) "REMEMBER " "RECALL ")
-                   (:memory-marker enemy)) x (- y 41))
-      (when (= :echo (:memory-stage enemy))
-        (q/no-fill) (q/stroke 140 185 255 80) (q/stroke-weight 1)
-        (q/ellipse x y 76 76)))))
+    (q/pop-matrix)))
 
 (defn stack-boundary-points [state enemy]
   (when (seq (stack-steps enemy))
@@ -919,14 +839,12 @@
         _ (q/text-size 18)
         width (max 106 (+ 30 (q/text-width label)))
         pulse (+ 0.6 (* 0.4 (Math/pow (Math/sin (* (:clock state) 2)) 2)))]
-    ;; Memory vessels are luminous beacons, with no armour or weapon silhouettes.
+    ;; Keep the oval and triangular memory beacons distinct from armed ships.
     (q/push-matrix) (q/translate x y) (q/no-stroke)
     (when-not (:wreck? state)
       (apply q/fill (conj color (* 14 pulse))) (q/ellipse 0 0 (+ width 16) 70))
-    (q/fill (if recall? 17 5) (if recall? 13 25) (if recall? 34 29) 235)
-    (if recall?
-      (outline [[0 -30] [(/ width 2) 22] [(- (/ width 2)) 22]])
-      (q/ellipse 0 0 width 46))
+    (armour/drawBeacon (:context state) (:gpu state) recall? (css-color color)
+                       width (:clock state) (:id enemy))
     (q/no-fill) (q/stroke-weight 1.4)
     (if recall?
       (do
@@ -1014,7 +932,7 @@
         enemy (if y-offset
                 (assoc hull :equation (str (:symbol (enemy-styles (:operation hull))) " " (:operand hull)))
                 hull)
-        snapshot (assoc state :wreck? true)
+        snapshot (assoc state :wreck? true :context (.getContext (aget buffer "canvas") "2d"))
         drift (* (:speed hull) (- (enemy-y state {:progress 1}) (enemy-y state {:progress 0})))]
     (q/with-graphics buffer
       (q/clear)

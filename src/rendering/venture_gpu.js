@@ -1,4 +1,5 @@
-// Transparent combat layer: enemies, text, and gameplay stay in Quil.
+// Transparent combat layer. Quil composites the shaded enemy plates and text.
+const armour=require('./venture_armour.js');
 const shader=`
 struct Settings { viewport: vec2f, hit: f32, gain: f32, shield: vec4f, impact: vec2f, motion: vec2f }
 struct Effect { ends: vec4f, info: vec4f }
@@ -234,6 +235,9 @@ function create(host,overlay){
    if(r.stopped){device.destroy();return;}r.device=device;device.lost.then(()=>dispose(r));device.addEventListener('uncapturederror',()=>dispose(r));
    r.context=canvas.getContext('webgpu');if(!r.context)throw Error('No GPU context');
    const format=r.api.getPreferredCanvasFormat();r.context.configure({device,format,alphaMode:'premultiplied'});
+   // Optional: the gradient finish remains available during compilation.
+   armour.bake(device,format).then(sheet=>{if(!r.stopped)r.armour=sheet;})
+     .catch(()=>{r.armour=null;});
    const module=device.createShaderModule({code:shader});const info=await module.getCompilationInfo();
    if(info.messages.some(m=>m.type==='error'))throw Error('Invalid shader');
    const layout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:'uniform'}},
