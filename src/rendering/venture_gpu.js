@@ -176,56 +176,45 @@ fn gaussian(x:f32)->f32 {return exp(-x*x);}
  bloom+=flare*exp(-dot(v.uv,v.uv)/90.);
  return vec4f(mix(color,vec3f(1.),min(0.95,core)),min(1.,core+bloom));
 }
+// Hot ejecta follows the strike. Each streak spans a short exposure of
+// the particle's trajectory under drag, shrinking as it slows and cools.
+fn sampleSeed(n:f32)->f32 {return fract(sin(n)*43758.5453);}
 @vertex fn blastVertex(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->Vertex {
- let e=effects[instance/64u];let seed=instance%64u;
- let age=select(e.info.x-e.info.y,e.info.x,e.info.w>1.5); let visible=e.info.w!=1. && age>=0. && age<1.1
-   && (e.info.w>1.5 || seed<2u || (seed<42u && seed%3u!=0u));
- let op=e.info.z;let angle=f32(seed)*2.39996+op*0.8;
- let travel=(1.-exp(-max(0.,age)*3.5))*(22.+f32(seed%9u)*11.);
- var offset=vec2f(cos(angle),sin(angle))*(6.+travel);
- if(op>0.5 && op<1.5){offset.x*=1.6;offset.y*=0.3;}
- if(op>1.5 && op<2.5){offset*=0.6+0.4*abs(sin(angle*2.+age*7.));}
- if(op>2.5){let a=angle+age*6.;offset=vec2f(cos(a),sin(a))*length(offset);}
- // Carry some momentum through the target, then slow the debris.
+ let e=effects[instance/64u];
+ let seed=f32(instance%64u)+dot(floor(e.ends.zw),vec2f(0.17,0.43));
+ let age=select(e.info.x-e.info.y,e.info.x,e.info.w>1.5);
+ let a=sampleSeed(seed*4.71);
+ let b=sampleSeed(seed*13.39);
+ let c=sampleSeed(seed*25.17);
+ let life=0.12+0.53*b;
+ let t=age-0.085*a*a;
+ var v:Vertex;
+ if(e.info.w==1. || t<0. || t>life){
+   v.position=vec4f(3.,3.,0.,1.);
+   return v;
+ }
  let delta=e.ends.zw-e.ends.xy;
  let forward=delta/max(1.,length(delta));
- offset+=forward*travel*0.46;
-
- var radius=2.+f32(seed%5u)*0.8; if(seed<2u){offset=vec2f(0.);radius=90.;}
- var v:Vertex;v.uv=corner(i);
- if(seed>=2u && seed%3u!=0u){
-   let axis=offset/max(1.,length(offset));
-   let streak=1.+3.*exp(-max(0.,age)*5.);
-   v.position=clip(e.ends.zw+offset+radius*(v.uv.x*axis*streak+v.uv.y*vec2f(-axis.y,axis.x)));
- }else{v.position=clip(e.ends.zw+offset+v.uv*radius);}
- v.info=vec4f(age,op,f32(seed),select(0.,1.,visible));v.extra=vec2f(radius,0.);
- if(!visible){v.position=vec4f(3.,3.,0.,1.);}return v;
+ let angle=6.283185*c;
+ let velocity=(vec2f(cos(angle),sin(angle))+forward*(0.25+0.7*b))*(98.+520.*a*a);
+ let axis=velocity/max(1.,length(velocity));
+ let drag=2.3+2.5*c;
+ let travel=(1.-exp(-drag*t))/drag;
+ let offset=velocity*travel+vec2f(15.*(b-0.5),8.*(c-0.5));
+ let streak=1.3+length(velocity)*exp(-drag*t)*0.015;
+ v.uv=corner(i);
+ let size=1.3+1.7*b;
+ v.position=clip(e.ends.zw+offset+axis*v.uv.x*streak+vec2f(-axis.y,axis.x)*v.uv.y*size);
+ v.info=vec4f(t/life,e.info.z,a,e.info.w);
+ return v;
 }
 @fragment fn blastLight(v:Vertex)->@location(0) vec4f {
- let age=v.info.x;let d=length(v.uv);let fade=pow(max(0.,1.-age/1.1),2.);var light=0.;
- let seed=v.info.z;var color=tint(v.info.y);
- if(seed<0.5){
-   let flash=exp(-d*d*45.)*exp(-age*18.)*1.8;
-   let ring=gaussian((d-(0.08+0.89*(1.-exp(-age*4.))))*55.);
-   light=(ring*0.65+flash+exp(-d*d*12.)*exp(-age*7.)*0.3)*fade;
-   color=mix(color,vec3f(1.,0.98,0.9),clamp(flash,0.,1.));
- }else if(seed<1.5){
-   let ring=gaussian((d-(0.06+0.62*(1.-exp(-age*3.))))*82.);
-   let ripples=0.65+0.35*sin(atan2(v.uv.y,v.uv.x)*8.+age*12.);
-   light=ring*ripples*0.45*fade;
- }else{
-   if(u32(seed)%3u==0u){
-     let spin=seed*0.7+age*(2.+f32(u32(seed)%5u));let c=cos(spin);let s=sin(spin);
-     let p=vec2f(c*v.uv.x-s*v.uv.y,s*v.uv.x+c*v.uv.y);
-     let edge=abs(p.x)*0.7+abs(p.y)*1.5;
-     light=(1.-smoothstep(0.5,0.85,edge))*fade;
-     color=mix(color,vec3f(0.13,0.2,0.26),0.45);
-   }else{
-     light=(exp(-v.uv.y*v.uv.y*28.-v.uv.x*v.uv.x*3.)+exp(-d*d*12.)*0.3)*fade;
-     color=mix(color,vec3f(1.,0.96,0.85),0.45);
-   }
- }
- return vec4f(color,min(1.,light)*v.info.w);
+ let age=v.info.x;
+ let glow=exp(-dot(v.uv,v.uv)*3.);
+ let hot=gaussian(v.uv.y*5.)*gaussian((v.uv.x-0.13)*1.8);
+ let metal=mix(vec3f(1.,0.48,0.13),tint(v.info.y),select(0.24,0.88,v.info.w>1.5));
+ let color=mix(metal,vec3f(1.,0.98,0.8),hot*(1.-age));
+ return vec4f(color,min(1.,(hot*1.7+glow*0.48)*(1.-age)*(0.6+v.info.z)));
 }`;
 let active=null;
 function dispose(r){

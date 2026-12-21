@@ -20,7 +20,7 @@ test('fractures interlock with no missing or duplicated hull pixels', () => {
   const visible=Array.from({length:image.width*image.height},(_,i)=>i)
     .filter(i=>image.data[4*i+3]);
   assert.deepEqual(indices,visible);
-  assert.ok(pieces.length>=5 && pieces.length<=8);
+  assert.ok(pieces.length>=23 && pieces.length<=26);
   assert.ok(pieces.every(p=>p.mass>0 && p.inertia>0 && p.edges.length>0));
 });
 
@@ -50,10 +50,36 @@ test('the same game time produces identical debris at 30 and 120 fps', () => {
 });
 
 test('an oblique shield collision rebounds with energy loss and spin', () => {
-  const p={x:0,y:-42,radius:6,mass:40,inertia:720,vx:35,vy:100,angle:0,spin:0};
+  const p={x:0,y:-42,radius:6,drag:0.98,mass:40,inertia:720,vx:35,vy:100,angle:0,spin:0};
   const energy=()=>p.mass*(p.vx*p.vx+p.vy*p.vy)+p.inertia*p.spin*p.spin;
   const initial=energy();
   advance({tick:0,bodies:[p]},1/120,0,0,36);
   close(Math.hypot(p.x,p.y),42);
   assert.ok(p.vy<0 && p.spin!==0 && energy()<initial);
+});
+
+test('glancing debris contact exchanges momentum and spin without gaining energy', () => {
+  const common={y:0, radius:5, drag:1, angle:0, spin:0};
+  const a={...common, x:-3, mass:40, inertia:500, vx:70, vy:40};
+  const b={...common, x:3, mass:80, inertia:1000, vx:-10, vy:-10};
+  const bodies=[a,b];
+  const energy=()=>bodies.reduce((sum,p)=>sum+p.mass*(p.vx*p.vx+p.vy*p.vy)+p.inertia*p.spin*p.spin,0);
+  const initial=energy();
+  advance({tick:0,bodies},1/120,0,300,36);
+  close(a.mass*a.vx+b.mass*b.vx,2000);
+  close(a.mass*a.vy+b.mass*b.vy,800);
+  assert.ok(a.vx<b.vx && a.spin!==0 && b.spin!==0 && energy()<initial);
+});
+
+test('Nova produces more shards than a normal hit, with stable finite trajectories', () => {
+  const image=hull();
+  for (let seed=0; seed<12; seed++) {
+    const normal=fracture(image,seed,1,-2,45,1);
+    const nova=fracture(image,seed,1,-2,45,1.45);
+    assert.ok(nova.bodies.length>normal.bodies.length && nova.bodies.length<=38);
+    advance(nova,1.22,0,95,36);
+    for (const p of nova.bodies) {
+      assert.ok([p.x,p.y,p.angle,p.vx,p.vy,p.spin].every(Number.isFinite));
+    }
+  }
 });

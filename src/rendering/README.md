@@ -5,7 +5,7 @@ Wrong nonempty answers provoke one on-screen enemy (the partial-answer target,
 or the closest enemy). Its projectile costs one shield on arrival, then becomes
 a ship impact effect. Addition uses a three-pulse burst, subtraction a fast rail
 shot, multiplication four spread bolts, and division twin helix bolts. Player
-hits use a mint shot and an operation-coloured blast. Normal shots arrive after
+hits use a mint shot and an impact flash. Normal shots arrive after
 0.18 seconds, Twin Arc after 0.24 seconds, and Nova after 0.38 seconds. Selected
 ships remain visible at their impact coordinates during flight and cannot be
 targeted twice. Removal, points, blast audio, and streak rewards resolve at
@@ -21,13 +21,18 @@ draws a gradient version when WebGPU is unavailable or the ship must pass
 beneath an equation.
 
 On impact each enemy hull is redrawn without the equation in a reusable
-transparent buffer. Distorted Voronoi cells split its artwork into up to
-eight rigid pieces. Pixel coverage determines mass, centre and inertia.
-The pieces inherit flight velocity and the shot impulse. Opposing forces
-at shared cracks spin the pieces apart. The simulation runs at 120 Hz
-on game time with drag, friction and a circular shield collider. Debris
-does not damage ships or interact with other debris. Both renderers use
-the same fragments behind the remaining equations, sparks and shockwaves.
+transparent buffer. Distorted Voronoi cells split the armour into up to
+26 pieces for a direct hit, 29 for Twin Arc or 38 for Nova. Small chips
+cluster along the strike. Each hull uses one sprite sheet for the metal,
+hot cracks and reflections. Pixel coverage determines mass, centre and
+inertia. Opposing impulses along shared cracks spin the fragments apart.
+
+The 2D simulation steps at 120 Hz on game time. Pieces from the same hull
+exchange momentum and spin on contact using circular approximations. They
+can bounce off the shield without dealing damage. The renderer projects a
+tumbling plate for each piece. Staggered bursts of hot gas cool to soot,
+sparks slow under drag, and fragments fade individually over 1.22 seconds.
+Both renderers draw the gas and fragments behind surviving equations.
 Run `node --test test/rendering/venture_fracture.test.cjs` for the physics checks.
 
 The mercury shield uses a small WebGPU quad around the player. Ripples,
@@ -161,8 +166,8 @@ Incoming enemy projectiles remain active. Each launch has a coloured pulse,
 targeted combat effects, and a distinct sound. Weapons are blocked while paused
 or editing settings and unavailable outside active play.
 Arc's 0.85-second effect sends branching blue lightning to its two targets.
-Nova's 1.8-second sequence launches curling violet comets, three broad shockwaves,
-and large gold/violet starbursts at each target, with an edge pulse on impact.
+Nova's 1.8-second sequence launches curling violet comets and applies a
+stronger impulse at each target, with an edge pulse on impact.
 Captured target positions remap on resize and clear on a new flight.
 
 From wave 4, Flight ended offers Power on at `death wave - 2` or Restart from

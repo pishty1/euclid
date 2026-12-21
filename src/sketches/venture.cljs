@@ -572,7 +572,7 @@
      :effects (->> effects
                    (map #(if (and (= :incoming (:kind %)) (>= (:age %) (:duration %)))
                            (assoc % :kind :ship-hit :age (- (:age %) (:duration %))) %))
-                   (filter #(< (:age %) (if (= :hit (:kind %)) 1.3
+                   (filter #(< (:age %) (if (= :hit (:kind %)) (+ (:duration %) 1.22)
                                            (if (= :incoming (:kind %)) (:duration %) 1.1)))) vec)}))
 
 (defn resolve-hits [state dt]
@@ -1030,7 +1030,7 @@
 
 (defn advance-wreck [state effect]
   (let [elapsed (- (:age effect) (:duration effect))]
-    (if (and (= :hit (:kind effect)) (<= 0 elapsed 0.92))
+    (if (and (= :hit (:kind effect)) (<= 0 elapsed 1.22))
       (let [[[sx sy] [tx ty]] (effect-points state effect)
             wreck (or (:wreck effect) (break-hull state effect (- tx sx) (- ty sy)))]
         (assoc effect :wreck (fracture/advance wreck elapsed (- (ship-x state) tx)
@@ -1039,7 +1039,7 @@
 
 (defn draw-wreckage [state]
   (doseq [{:keys [wreck age duration] :as effect} (:effects state)
-          :when (and wreck (< (- age duration) 0.92))]
+          :when (and wreck (< (- age duration) 1.22))]
     (let [[_ [x y]] (effect-points state effect)]
       (fracture/draw (:context state) wreck x y (- age duration)))))
 
@@ -1080,26 +1080,22 @@
                 (apply q/fill color) (q/ellipse x y 6 6)
                 (q/fill 255 255 245) (q/ellipse x y 3 3))))))
       (let [blast-age (if (= kind :ship-hit) age (- age duration))]
-        (when (and (not incoming?) (<= 0 blast-age 1.1))
-          (let [fade (Math/pow (max 0 (- 1 (/ blast-age 1.1))) 2)
-                radius (+ 8 (* 90 (- 1 (Math/exp (* -3.5 blast-age)))))]
-            (q/no-stroke) (apply q/fill (conj color (* 45 fade))) (q/ellipse tx ty 90 90)
-            (q/fill 255 248 221 (* 255 (Math/exp (* -18 blast-age))))
-            (q/ellipse tx ty 34 34)
-            (q/no-fill) (apply q/stroke (conj color (* 220 fade))) (q/stroke-weight 1)
-            (q/ellipse tx ty (* radius 2) (* radius 2))
-            (q/ellipse tx ty (* radius 1.25) (* radius 1.25))
-            (doseq [i (range 24) :when (or (= kind :ship-hit) (not (zero? (mod i 3))))]
-              (let [angle (+ (* i 2.39996) (if (= operation :divide) (* blast-age 6) 0))
-                    travel (* radius (+ 0.35 (* 0.1 (mod i 7))))
-                    vx (+ (Math/cos angle) (* 0.46 ny)) vy (- (Math/sin angle) (* 0.46 nx))
-                    x (+ tx (* travel vx)) y (+ ty (* travel vy))
-                    streak (+ 3 (* 15 (Math/exp (* -5 blast-age))))]
-                (if (zero? (mod i 3))
-                  (do (q/push-matrix) (q/translate x y) (q/rotate (+ angle (* blast-age 5)))
-                      (apply q/fill (conj color (* 110 fade)))
-                      (outline [[-4 0] [0 -2] [4 0] [0 2]]) (q/no-fill) (q/pop-matrix))
-                  (q/line x y (+ x (* streak vx)) (+ y (* streak vy))))))))))))
+        (when (and (not incoming?) (<= 0 blast-age 0.64))
+          ;; Canvas counterpart to the ballistic WebGPU sparks.
+          (q/stroke-weight 1.2)
+          (doseq [i (range 36)]
+            (let [angle (+ (* i 2.39996) (* tx 0.13))
+                  speed (+ 96 (* 490 (Math/pow (Math/sin (* i 17.2)) 4)))
+                  life (+ 0.14 (* 0.5 (Math/abs (Math/sin (* i 3.7)))))
+                  drag (Math/exp (* -3.5 blast-age))
+                  travel (* speed (/ (- 1 drag) 3.5))
+                  vx (+ (Math/cos angle) (* 0.63 ny)) vy (- (Math/sin angle) (* 0.63 nx))
+                  x (+ tx (* travel vx)) y (+ ty (* travel vy))
+                  streak (* speed drag 0.022)]
+              (when (< blast-age life)
+                (apply q/stroke (conj (if (= kind :ship-hit) color [255 192 101])
+                                      (* 240 (- 1 (/ blast-age life)))))
+                (q/line x y (+ x (* streak vx)) (+ y (* streak vy)))))))))))
 
 (defn draw-combat [state]
   (let [hidden? (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state)))
@@ -1190,26 +1186,15 @@
                 (q/stroke 180 240 255 (* 230 strength)) (q/stroke-weight 1.6) (q/line ax ay bx by)
                 (when (zero? (mod j 3))
                   (q/stroke 105 205 255 (* 140 strength)) (q/stroke-weight 1)
-                  (q/line bx by (+ bx (* nx 18)) (+ by (* ny 18))))))
-            (q/no-fill) (q/stroke 150 225 255 (* 180 fade)) (q/stroke-weight 1)
-            (when (>= age 0.24)
-              (q/ellipse tx ty (+ 18 (* age 42)) (+ 18 (* age 42))))))
-        ;; Nova: a charged star, three curling comets and large stellar impacts.
+                  (q/line bx by (+ bx (* nx 18)) (+ by (* ny 18))))))))
+        ;; Nova launches three comets. Each uses the same physical break-up
+        ;; as a direct hit, with a higher impulse and more fragments.
         (do
-          (q/no-stroke) (q/fill 225 140 255 (* 45 fade))
-          (q/ellipse x y 112 112)
-          (q/fill 255 230 255 (* 190 fade (Math/exp (* -5 age))))
-          (q/ellipse x y 38 38)
-          (q/no-fill)
-          (doseq [i (range 3)]
-            (let [r (+ 24 (* (max 0 (- age 0.18)) (+ 160 (* i 70))))]
-              (q/stroke 225 145 255 (* 100 fade (Math/exp (* -0.7 age)))) (q/stroke-weight (if (zero? i) 3 1))
-              (q/ellipse x y (* 2 r) (* 2 r))))
           (doseq [target (:special-targets state)]
             (let [tx (lane-x state (:lane target)) ty (enemy-y state target)
                   dx (- tx x) dy (- ty y) distance (max 1 (Math/hypot dx dy))
                   nx (/ (- dy) distance) ny (/ dx distance)
-                  flight (min 1 (/ age 0.38)) blast (max 0 (- age 0.38))]
+                  flight (min 1 (/ age 0.38))]
               (when (< age 0.38)
                 (doseq [i (range 10)]
                   (let [t (max 0 (- flight (* i 0.035)))
@@ -1218,22 +1203,7 @@
                         size (max 2 (- 16 (* i 1.3)))]
                     (q/no-stroke) (q/fill 220 130 255 (* 170 (- 1 (/ i 10))))
                     (q/ellipse px py size size)
-                    (when (zero? i) (q/fill 255 244 221 245) (q/ellipse px py 7 7)))))
-              (when (pos? blast)
-                (let [f (* fade (Math/exp (* -0.8 blast)))
-                      r (+ 12 (* 135 (- 1 (Math/exp (* -3 blast)))))]
-                  (q/no-stroke) (q/fill 210 120 255 (* 35 f)) (q/ellipse tx ty (* r 2.2) (* r 2.2))
-                  (q/fill 255 241 215 (* 255 (Math/exp (* -14 blast)))) (q/ellipse tx ty 68 68)
-                  (q/no-fill) (q/stroke 245 170 255 (* 210 f)) (q/stroke-weight 2)
-                  (q/ellipse tx ty (* 2 r) (* 2 r))
-                  (q/stroke 255 215 140 (* 130 f)) (q/stroke-weight 1)
-                  (q/ellipse tx ty (* 1.4 r) (* 1.4 r))
-                  (doseq [i (range 32)]
-                    (let [a (+ (* i 2.39996) (* blast 0.5))
-                          travel (* r (+ 0.5 (* 0.08 (mod i 7))))
-                          px (+ tx (* travel (Math/cos a))) py (+ ty (* travel (Math/sin a)))]
-                      (q/stroke (if (even? i) 255 205) (if (even? i) 210 140) (if (even? i) 140 255) (* 180 f))
-                      (q/line px py (+ px (* 12 (Math/cos a))) (+ py (* 12 (Math/sin a))))))))))
+                    (when (zero? i) (q/fill 255 244 221 245) (q/ellipse px py 7 7)))))))
           (q/no-fill) (q/stroke 225 145 255 (* 100 fade (Math/exp (* -4 (Math/abs (- age 0.38))))))
           (q/stroke-weight 3) (q/rect 2 2 (- (:width state) 4) (- (:height state) 4))))
       (q/no-stroke) (if nova? (q/fill 240 175 255 (* 255 fade)) (q/fill 150 220 255 (* 255 fade)))

@@ -11,12 +11,16 @@ async function combat(mobile, gpu) {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(useGPU => {
     if (!useGPU) Object.defineProperty(navigator, 'gpu', {value:undefined});
-    // Each physical piece has its own detached sprite. Count unique
-    // sprites to distinguish a single fracture from per-frame recreation.
+    // Count the unique base rectangles in a hull's sprite sheet. Multiple
+    // passes for glowing edges must not inflate the fragment count.
     const draw = CanvasRenderingContext2D.prototype.drawImage;
     window.pieces = new Set();
+    window.atlases = new Set();
     CanvasRenderingContext2D.prototype.drawImage = function(source, ...args) {
-      if (source instanceof HTMLCanvasElement && !source.isConnected) window.pieces.add(source);
+      if (source instanceof HTMLCanvasElement && !source.isConnected && args[1]===1) {
+        window.atlases.add(source);
+        window.pieces.add(args[0]);
+      }
       return draw.call(this, source, ...args);
     };
     // Read the first equation the game paints without relying on compiler names.
@@ -84,9 +88,10 @@ async function combat(mobile, gpu) {
   await page.clock.runFor(165);
   assert.equal(await score.textContent(), '★110');
   const count = await page.evaluate(() => window.pieces.size);
-  assert.ok(count >= 4 && count <= 8, 'one ship breaks into distinct plates');
+  assert.ok(count >= 20 && count <= 26, 'one ship breaks into distinct plates');
   await page.clock.runFor(200);
   assert.equal(await page.evaluate(() => window.pieces.size), count);
+  assert.equal(await page.evaluate(() => window.atlases.size), 1);
   assert.equal(await layer.isVisible(), gpu);
   assert.deepEqual(errors, []);
   await page.close();
