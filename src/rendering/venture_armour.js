@@ -108,17 +108,26 @@ async function bake(device,format) {
   return sheet;
 }
 
+function frameIndex(phase) {
+  return (Math.floor(phase*frames)%frames+frames)%frames;
+}
 function tile(ctx,sheet,kind,phase,w,h) {
-  const index=(Math.floor(phase*frames)%frames+frames)%frames;
+  const index=frameIndex(phase);
   const x=(index%cols)*width, y=(kind*rows+Math.floor(index/cols))*height;
   if(kind===6) {
     ctx.drawImage(sheet,x+width/2-11,y+height/2-11,22,22,-1.1,-1.1,2.2,2.2);
   } else ctx.drawImage(sheet,x,y,width,height,-w/2,-h/2,w,h);
 }
 
+function scaleX(kind,labelWidth) {
+  return kind>=4?labelWidth/106:Math.max(0.86,labelWidth/82);
+}
+
+function phaseAt(time,id) { return time*0.53+id*0.38197; }
+
 function drawHull(ctx,renderer,kind,colour,labelWidth,time,id) {
-  const phase=time*0.53+id*0.38197;
-  const scale=kind>=4?labelWidth/106:Math.max(0.86,labelWidth/82);
+  const phase=phaseAt(time,id);
+  const scale=scaleX(kind,labelWidth);
   if (renderer?.armour) {
     tile(ctx,renderer.armour,kind,phase,width*scale,height);
     return;
@@ -163,8 +172,29 @@ function drawHull(ctx,renderer,kind,colour,labelWidth,time,id) {
   ctx.restore();
 }
 
-function drawBeacon(ctx,renderer,echo,...args) {
-  drawHull(ctx,renderer,echo?5:4,...args);
+// Cache just the alpha coverage of a normalised hull, lazily on a near
+// miss or contact. The same shape includes fins and excludes empty corners.
+// A separate key keeps the fallback masks valid during shader startup.
+function mask(renderer,kind,time,id) {
+  const frame=frameIndex(phaseAt(time,id));
+  const key=(kind+(renderer.armour?6:0))*frames+frame;
+  const masks=renderer.masks??=new Map();
+  if(masks.has(key))return masks.get(key);
+  if(!renderer.maskContext) {
+    const canvas=document.createElement('canvas');
+    canvas.width=width;canvas.height=height;
+    renderer.maskContext=canvas.getContext('2d',{willReadFrequently:true});
+    renderer.maskContext.translate(width/2,height/2);
+  }
+  const ctx=renderer.maskContext;
+  ctx.clearRect(-width/2,-height/2,width,height);
+  drawHull(ctx,renderer,kind,'#fff',kind>=4?106:82,(frame+0.5)/(frames*0.53),0);
+  const data=ctx.getImageData(0,0,width,height).data;
+  const alpha=new Uint8Array(width*height);
+  for(let i=0;i<alpha.length;i++)alpha[i]=data[i*4+3];
+  const result={width,height,alpha};
+  masks.set(key,result);
+  return result;
 }
 
 function drop(ctx,renderer,x,y,angle,r,stretch,colour,heading=0) {
@@ -185,4 +215,4 @@ function drop(ctx,renderer,x,y,angle,r,stretch,colour,heading=0) {
   ctx.restore();
 }
 
-module.exports={bake,drawHull,drawBeacon,drop};
+module.exports={bake,drawHull,scaleX,mask,drop};

@@ -7,7 +7,7 @@
             [menu :as menu]
             ["../rendering/venture_gpu.js" :as gpu]
             ["../rendering/venture_drops.js" :as drops]
-            ["../rendering/venture_armour.js" :as armour]
+            ["../rendering/venture_fusion.js" :as fusion]
             ["../rendering/venture_fracture.js" :as fracture]
             ["../rendering/venture_audio.js" :as audio]
             ["../rendering/venture_controls.js" :as controls]))
@@ -374,7 +374,7 @@
   (let [width (q/width) height (.-innerHeight js/window)
         overlay (.querySelector js/document "#sketch canvas:not([data-venture-gpu])")]
     (assoc (new-game (merge (viewport-insets) {:width width :height height
-                     :hull-buffer (q/create-graphics 160 96)
+                     :hull-buffer (q/create-graphics 256 96)
                      :context (when overlay (.getContext overlay "2d"))
                      :gpu (when overlay (gpu/create (.getElementById js/document "sketch") overlay))
                      :lanes (max 2 (min 7 (int (/ width 160))))
@@ -418,7 +418,8 @@
       state
       (let [lane (nth available (random-int 0 (dec (count available))))
             enemy (merge problem {:id (:next-id state) :lane lane :progress progress
-                                  :speed (/ 1 17.3)})]
+                                  :speed (/ 1 17.3)
+                                  :metal (vec (repeatedly (inc (count (stack-steps problem))) fusion/surface))})]
         (cond-> (-> state (update :enemies conj enemy) (update :next-id inc)
                     (assoc :spawn-timer 0))
           echo (update :memory-queue #(filterv (fn [queued] (not= (:memory-marker queued) (:memory-marker echo))) %))
@@ -470,7 +471,7 @@
   (into [(assoc effect :hull (assoc enemy :operation (or (:base-operation enemy) (:operation enemy))))]
         (map-indexed (fn [i step]
                        (assoc effect :target-id nil :points 0 :correct? false :silent? true
-                              :hull (assoc enemy :operation (:operation step) :operand (:operand step))
+                              :hull (assoc enemy :level (inc i) :operation (:operation step) :operand (:operand step))
                               :operation (:operation step) :y-offset (* (- stack-spacing) (inc i))))
                      (stack-steps enemy))))
 
@@ -560,14 +561,14 @@
     (update state :input #(if (= % "0") key (str % key)))
     :else state))
 
-(declare advance-wreck)
+(declare advance-wreck mercury-targets)
 
 (defn advance-effects [{:keys [effects] :as state} dt]
   (doseq [effect effects
           :when (and (= :hit (:kind effect)) (not (:silent? effect)) (< (:age effect) (:duration effect))
                      (>= (+ (:age effect) dt) (:duration effect)))]
     (audio/play "blast" (name (:operation effect))))
-  (let [effects (mapv #(advance-wreck state (update % :age + dt)) effects)
+  (let [effects (mapv #(advance-wreck state (update % :age + dt) dt) effects)
         impacts (count (filter #(and (= :incoming (:kind %)) (>= (:age %) (:duration %))) effects))]
     {:impacts impacts
      :effects (->> effects
@@ -628,7 +629,10 @@
         departed (filter #(escaped-enemy? state %) enemies)
         previews (filter #(= :preview (:memory-stage %)) departed)
         escaped (count (remove #(= :preview (:memory-stage %)) departed))
-        {:keys [effects impacts]} (advance-effects state dt)
+        targets (when (some #(and (= :hit (:kind %)) (>= (+ (:age %) dt) (:duration %)))
+                            (:effects state))
+                  (mercury-targets state enemies dt))
+        {:keys [effects impacts]} (advance-effects (assoc state :mercury-targets targets) dt)
         shields (max 0 (- (:shields state) escaped impacts))
         advanced (-> state
                      (assoc :enemies (filterv #(not (escaped-enemy? state %)) enemies) :shields shields :effects effects)
@@ -772,21 +776,48 @@
               (+ (.-right r) (/ width 2) 6)) lx))))
     x (array-seq (.querySelectorAll js/document ".venture-keypad"))))
 
+(defn hull-size [label memory?]
+  (q/text-size 18)
+  (if memory? (max 106 (+ 30 (q/text-width label)))
+              (max 64 (+ 28 (q/text-width label)))))
+
+(defn step-hull [enemy i step]
+  (let [symbol (:symbol (enemy-styles (:operation step)))]
+    (assoc enemy :level (inc i) :operation (:operation step)
+                 :equation (str symbol " " (:operand step)))))
+
+(defn hull-metal [enemy] (nth (:metal enemy) (:level enemy 0)))
+
+(defn mercury-targets [state moved dt]
+  ;; move-enemies retains input order. Sweep relative to each level's
+  ;; previous and current position, even when the formation is stationary.
+  (let [targets (array)]
+    (doseq [[old enemy] (map vector (:enemies state) moved)
+            :when (not (escaped-enemy? state enemy))
+            :let [base (assoc enemy :operation (or (:base-operation enemy) (:operation enemy)))]
+            hull (cons base (map-indexed #(step-hull enemy %1 %2) (stack-steps enemy)))]
+      (let [offset (* stack-spacing (:level hull 0))
+            kind (case (:memory-stage hull) :preview 4 :echo 5 (:id (weapons (:operation hull))))
+            width (hull-size (:equation hull) (:memory-stage hull))]
+        (.push targets (fusion/target (:gpu state) (hull-metal hull) kind width (:id hull)
+                                     (lane-x state (:lane hull)) (- (enemy-y state old) offset)
+                                     (- (enemy-y state enemy) offset) (+ (:clock state) dt) dt))))
+    targets))
+
 (defn draw-single-enemy [state enemy targeted?]
   (let [x (lane-x state (:lane enemy)) y (enemy-y state enemy)
         operation (:operation enemy)
         {:keys [color symbol]} (get enemy-styles operation)
         label (or (:equation enemy) symbol)
-        _ (q/text-size 18)
-        core-width (max 64 (+ (q/text-width label) 28))]
+        core-width (hull-size label false)]
     (q/push-matrix)
     (q/translate x y)
     (q/no-stroke)
     (when targeted?
       (q/no-fill) (q/stroke 133 255 227 220) (q/stroke-weight 1.5)
       (q/ellipse 0 0 64 64))
-    (armour/drawHull (:context state) (:gpu state) (:id (weapons operation))
-                     (css-color color) core-width (:clock state) (:id enemy))
+    (fusion/draw (:context state) (:gpu state) (hull-metal enemy) (:id (weapons operation))
+                 (css-color color) core-width (:clock state) (:id enemy) (:wreck? state))
     (when-not (:wreck? state)
       (q/no-stroke) (q/text-align :center :center)
       (q/fill 231 247 250) (q/text label 0 0))
@@ -832,15 +863,14 @@
         recall? (= :echo (:memory-stage enemy))
         color (if recall? [255 105 220] [255 223 120])
         label (if recall? "?" (:equation enemy))
-        _ (q/text-size 18)
-        width (max 106 (+ 30 (q/text-width label)))
+        width (hull-size label true)
         pulse (+ 0.6 (* 0.4 (Math/pow (Math/sin (* (:clock state) 2)) 2)))]
     ;; Keep the oval and triangular memory beacons distinct from armed ships.
     (q/push-matrix) (q/translate x y) (q/no-stroke)
     (when-not (:wreck? state)
       (apply q/fill (conj color (* 14 pulse))) (q/ellipse 0 0 (+ width 16) 70))
-    (armour/drawBeacon (:context state) (:gpu state) recall? (css-color color)
-                       width (:clock state) (:id enemy))
+    (fusion/draw (:context state) (:gpu state) (hull-metal enemy) (if recall? 5 4)
+                 (css-color color) width (:clock state) (:id enemy) (:wreck? state))
     (q/no-fill) (q/stroke-weight 1.4)
     (if recall?
       (do
@@ -879,13 +909,12 @@
       (draw-memory-enemy state enemy)
       (draw-single-enemy state (cond-> enemy (seq steps) (assoc :operation (:base-operation enemy))) targeted?))
     (doseq [[i step] (map-indexed vector steps)]
-      (let [symbol (:symbol (get enemy-styles (:operation step)))]
+      (let [hull (step-hull enemy i step)]
         (q/push-matrix) (q/translate 0 (* (- stack-spacing) i))
         (q/stroke 133 255 227 150) (q/stroke-weight 1)
         (q/line x (- y 23) x (- y (- stack-spacing 23)))
         (q/translate 0 (- stack-spacing))
-        (draw-single-enemy state (assoc enemy :operation (:operation step)
-                                           :equation (str symbol " " (:operand step))) targeted?)
+        (draw-single-enemy state hull targeted?)
         (q/pop-matrix)))))
 
 (def shield-radius 36)
@@ -934,7 +963,7 @@
       (q/clear)
       (q/push-matrix)
       (q/text-font "monospace")
-      (q/translate (- 80 (lane-x state (:lane enemy))) (- 48 (enemy-y state enemy)))
+      (q/translate (- 128 (lane-x state (:lane enemy))) (- 48 (enemy-y state enemy)))
       (if (:memory-stage enemy)
         (draw-memory-enemy snapshot enemy)
         (draw-single-enemy snapshot enemy false))
@@ -942,28 +971,36 @@
     (fracture/create (aget buffer "canvas") (+ (:id hull) (or y-offset 0) (int (* (:clock state) 1000)))
                      dx dy drift (or power 1))))
 
-(defn advance-wreck [state effect]
+(defn liquid-color [effect]
+  (let [hull (:hull effect)]
+    (case (:memory-stage hull)
+      :echo "#ff69dc"
+      :preview "#ffdf78"
+      (css-color (:color (enemy-styles (:operation hull)))))))
+
+(defn advance-wreck [state effect dt]
   (let [elapsed (- (:age effect) (:duration effect))]
     (if (and (= :hit (:kind effect)) (<= 0 elapsed 1.22))
       (let [[[sx sy] [tx ty]] (effect-points state effect)
-            wreck (or (:wreck effect) (break-hull state effect (- tx sx) (- ty sy)))]
+            wreck (or (:wreck effect) (break-hull state effect (- tx sx) (- ty sy)))
+            capture (fusion/collector (:mercury-targets state) wreck sx sy tx ty
+                                      (:power effect 1) elapsed dt (liquid-color effect))]
         (assoc effect :wreck (fracture/advance wreck elapsed (- (ship-x state) tx)
-                                              (- (ship-y state) ty) shield-radius)))
+                                              (- (ship-y state) ty) shield-radius capture)))
       effect)))
 
 (defn draw-wreckage [state]
   (doseq [{:keys [wreck age duration] :as effect} (:effects state)
           :when (and wreck (< (- age duration) 1.22))]
     (let [[_ [x y]] (effect-points state effect)]
-      (fracture/draw (:context state) (:gpu state) wreck x y (- age duration)
-                     (css-color (:color (enemy-styles (:operation (:hull effect)))))))))
+      (fracture/draw (:context state) (:gpu state) wreck x y (- age duration) (liquid-color effect)))))
 
 (defn draw-drops [state effects]
   (doseq [{:keys [age duration operation kind power] :as effect} effects
           :when (< (if (= kind :ship-hit) age (- age duration)) 0.55)]
     (let [[[sx sy] [tx ty]] (effect-points state effect)]
       (drops/draw (:context state) (:gpu state) sx sy tx ty age duration
-                  (:id (weapons operation)) (name kind) (or power 1)))))
+                  (:id (weapons operation)) (name kind) (or power 1) (:wreck effect)))))
 
 (defn draw-combat [state]
   (let [hidden? (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state)))

@@ -183,7 +183,7 @@ function collide(a,b,age) {
 // Advance to game time, preserving the unused fraction of a step. The
 // player shield is a fixed circular collider and cannot take debris damage.
 const hz=120, angularDamping=Math.exp(-0.85/hz);
-function advance(wreck, age, shieldX, shieldY, shieldRadius) {
+function advance(wreck, age, shieldX, shieldY, shieldRadius, capture) {
   const target=Math.floor(age*hz);
   while (wreck.tick<target) {
     wreck.tick++;
@@ -202,8 +202,17 @@ function advance(wreck, age, shieldX, shieldY, shieldRadius) {
       const frequency=Math.min(80,44*(5/p.radius)**1.5);
       p.rate=(p.rate||0)-(frequency**2*(p.strain||0)+15*(p.rate||0))/hz;
       p.strain=(p.strain||0)+p.rate/hz;
+      const x=p.x, y=p.y;
       p.x+=p.vx/hz; p.y+=p.vy/hz; p.angle+=p.spin/hz;
       p.vx*=p.drag; p.vy*=p.drag; p.spin*=angularDamping;
+      if(capture) {
+        const t=wreck.tick/hz;
+        const r=p.radius*Math.sqrt(Math.min(1,(p.life-t)/0.34));
+        if(capture(x,y,p.x,p.y,r,age-t,1/hz)) {
+          p.life=0;
+          continue;
+        }
+      }
       const dx=p.x-shieldX, dy=p.y-shieldY, dist=Math.hypot(dx,dy);
       const overlap=shieldRadius+p.radius-dist;
       if (overlap<=0 || !dist) continue;

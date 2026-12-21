@@ -38,7 +38,17 @@ their path, then oscillate around a circular shape. Thin connections contract
 and break. Slow contacts within the same splash can merge after the first
 90 ms. Faster contacts transfer momentum and spin. Droplets can rebound off
 the shield without doing additional damage. The last drops fade by 1.22 seconds.
-Run `node --test test/rendering/venture_{drops,fracture}.test.cjs` for these checks.
+Both the hull fragments and the fine spray from a player hit can merge
+with other ships. Each moving hull, including individual stack levels
+and memory vessels, tests contacts against a cached alpha mask of its
+current shape. A swept drop deposits its area once on the first hull
+it touches. The bead flattens against the moving rim and draws a glint
+in its original colour as it flows in. The hull flexes, then retains
+up to 11.5% growth on each axis until it leaves play. Equation text,
+answers, score and shields are unaffected by absorption. Shots in flight
+and spray from the player's shield do not participate.
+
+Run `node --test test/rendering/venture_{drops,fracture,fusion}.test.cjs` for these checks.
 
 The mercury shield uses a small WebGPU quad around the player. Ripples,
 reflections and orbiting droplets follow the game clock. Incoming shots strike
@@ -50,7 +60,7 @@ These effects do not change hit timing, damage or targeting.
 With a production build served locally, run
 `EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
 using Playwright and Chrome with WebGPU. The test checks the ship, shield, animated hulls, droplet trails and impact spray,
-pausing in flight, damage and score timing on desktop and emulated mobile,
+absorption, pausing in flight, damage and score timing on desktop and emulated mobile,
 including mobile with WebGPU disabled.
 
 Weapon-name captions are omitted under enemy ships. Stacks start at wave 4 and remain one moving target: solve the lower equation first, then apply the upper

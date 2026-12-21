@@ -53,42 +53,55 @@ function flight(ctx,renderer,heading,op,player,power,length,u,colour) {
   }
 }
 
-function splash(ctx,renderer,heading,age,power,colour,seed) {
+// The simulation and paint pass sample exactly the same secondary spray.
+function spray(i,seed,power,age) {
+  const a=Math.sin(i*2.39996+seed), b=Math.sin(i*5.47+seed);
+  const life=0.36+0.18*b;
+  if(age>=life)return;
+  const speed=(230+136*b)*power;
+  const angle=(i%2?1:-1)*(1.52+0.75*(1+a));
+  const travel=speed*(1-Math.exp(-age*3.3))/3.3;
+  const x=Math.cos(angle)*travel, y=Math.sin(angle)*travel;
+  const radius=(2.2+1.12*Math.cos(i*4.19+seed))*Math.min(1,(life-age)*9);
+  return {x,y,angle,radius};
+}
+
+function inset(dx,dy) {
+  const distance=Math.hypot(dx,dy);
+  return Math.min(distance*0.45,distance/(Math.hypot(dx/42,dy/19)||1));
+}
+
+function splash(ctx,renderer,heading,age,power,colour,seed,absorbed) {
   // Work in the incoming frame. The slug flattens along the tangent,
   // throws a pair of lateral sheets, then recoils back towards its source.
   if(age<0 || age>=0.55)return;
   const lamella=Math.max(0,1-age/0.125);
   if(lamella>0)drop(ctx,renderer,-age*42,0,Math.PI/2,8*power*lamella,2.1,colour,heading);
   for(let i=0;i<20;i++) {
-    const a=Math.sin(i*2.39996+seed), b=Math.sin(i*5.47+seed);
-    const life=0.36+0.18*b;
-    if(age>=life)continue;
-    const speed=(230+136*b)*power;
-    const angle=(i%2?1:-1)*(1.52+0.75*(1+a));
-    const travel=speed*(1-Math.exp(-age*3.3))/3.3;
-    const x=Math.cos(angle)*travel, y=Math.sin(angle)*travel;
-    const radius=(2.2+1.12*Math.cos(i*4.19+seed))*Math.min(1,(life-age)*9);
+    if(absorbed & (1<<i))continue;
+    const bead=spray(i,seed,power,age);
+    if(!bead)continue;
+    const {x,y,angle,radius}=bead;
     if(i<7 && age<0.105)neck(ctx,0,0,x,y,4.8*(1-age/0.105),colour);
     drop(ctx,renderer,x,y,angle,radius,1+1.55*Math.exp(-age*16),colour,heading);
   }
 }
 
-function draw(ctx,renderer,sx,sy,tx,ty,age,duration,op,kind,power) {
+function draw(ctx,renderer,sx,sy,tx,ty,age,duration,op,kind,power,wreck) {
   const player=kind==='hit', shield=kind==='ship-hit';
   const dx=tx-sx, dy=ty-sy;
   const distance=Math.hypot(dx,dy);
   const colour=player?(power>1.2?'#e29fff':power>1?'#8bdaff':'#65ffdf'):palette[op];
   // Keep the physics origin at the hull centre but land on its near face.
-  const inset=player?Math.min(distance*0.45,distance/(Math.hypot(dx/42,dy/19)||1)):0;
-  const length=distance-inset;
+  const length=distance-(player?inset(dx,dy):0);
   ctx.save();
   const heading=Math.atan2(dy,dx);
   ctx.translate(sx,sy);ctx.rotate(heading);
   if(!shield && age<duration)flight(ctx,renderer,heading,op,player,power,length,age/duration,colour);
   else {
     ctx.translate(length,0);
-    splash(ctx,renderer,heading,shield?age:age-duration,power,colour,tx*0.3+ty);
+    splash(ctx,renderer,heading,shield?age:age-duration,power,colour,tx*0.3+ty,wreck?.absorbed);
   }
   ctx.restore();
 }
-module.exports={path,draw,neck};
+module.exports={path,draw,neck,spray,inset};

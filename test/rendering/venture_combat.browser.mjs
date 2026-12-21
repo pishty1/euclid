@@ -18,10 +18,21 @@ async function combat(mobile, gpu) {
     window.hullFrames=new Set();
     window.dropFrames=new Map();
     window.shaderDrops=0;
+    window.hullSizes=new Map();
+    // Look at hull scale separately from the equation, which stays 18px.
+    let hullHeight=1;
+    const rounded=proto.roundRect;
+    proto.roundRect=function(...args) {
+      if(this.canvas.isConnected)hullHeight=this.getTransform().d;
+      return rounded.apply(this,args);
+    };
     proto.drawImage=function(source,...args) {
       if (source instanceof HTMLCanvasElement && source.width===1152 && source.height===2016) {
         if(args[1]>=1728)window.shaderDrops++;
-        else window.hullFrames.add(args[0]+','+args[1]);
+        else if(this.canvas.isConnected) {
+          hullHeight=this.getTransform().d;
+          window.hullFrames.add(args[0]+','+args[1]);
+        }
       }
       return draw.call(this,source,...args);
     };
@@ -35,7 +46,10 @@ async function combat(mobile, gpu) {
     // Read the first equation the game paints without relying on compiler names.
     const paint = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
-      if (/^\d+ [−+×/] \d+$/.test(text)) window.firstEquation ??= text;
+      if (/^\d+ [−+×/] \d+$/.test(text)) {
+        window.firstEquation ??= text;
+        window.hullSizes.set(text,hullHeight);
+      }
       return paint.call(this, text, ...args);
     };
   }, gpu);
@@ -45,6 +59,12 @@ async function combat(mobile, gpu) {
   await page.locator('button.sketch-card').filter({hasText:'Add Venture'}).click();
   const layer = page.locator('[data-venture-gpu]');
   if (gpu) await layer.waitFor({state:'visible', timeout:10000});
+  // Constrain the two-lane test to a single lane so the next ship
+  // crosses the spray. Desktop still exercises ordinary random spawns.
+  if(mobile)await page.evaluate(()=>{
+    let seed=13;
+    Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/8589934592);
+  });
   await page.locator('#venture-pause[aria-label="Start"]').click();
   await page.locator('#venture-pause[aria-label="Pause"]').waitFor();
   await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
@@ -101,6 +121,7 @@ async function combat(mobile, gpu) {
   assert.ok(await peakDrops()>=20,'shield returns a spray at contact');
   await page.clock.runFor(600);
   await peakDrops();
+  const neighbour=await page.evaluate(()=>[...window.hullSizes.keys()][1]);
   await page.keyboard.type(String(answer));
   await page.keyboard.press('Enter');
   await page.clock.runFor(100);
@@ -118,6 +139,17 @@ async function combat(mobile, gpu) {
   await peakDrops();
   await page.clock.runFor(90);
   assert.equal(await peakDrops(),0,'the spray fully clears');
+  if(mobile) {
+    const size=await page.evaluate(name=>window.hullSizes.get(name),neighbour);
+    assert.ok(size>1 && size<=1.116,'survivor retains a bounded amount of mercury');
+    assert.equal(await score.textContent(),'★110');
+    assert.equal(await shields.textContent(),'◆2');
+    const [x,operator,y]=neighbour.split(' ');
+    await page.keyboard.type(String({'+':Number(x)+Number(y),'−':x-y,'×':x*y,'/':x/y}[operator]));
+    await page.keyboard.press('Enter');
+    await page.clock.runFor(270);
+    assert.equal(await score.textContent(),'★230','absorbing ship still takes its original answer');
+  }
   assert.equal(await layer.isVisible(), gpu);
   assert.deepEqual(errors, []);
   await page.close();
