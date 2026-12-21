@@ -1,7 +1,8 @@
 (ns menu
   (:require [clojure.string :as str]
             [quil.core :as q]
-            [registry :as registry]))
+            [registry :as registry]
+            ["./routes.js" :as routes]))
 
 (defonce selected-sketch (atom 0))
 (defonce menu-visible (atom false))
@@ -9,20 +10,13 @@
 (defonce w (.-clientWidth body))
 (defonce h (.-clientHeight body))
 
-(def descriptions
-  {"Cellular Origins" "Follow evolving cells, kin colonies and microbial pressure."
-   "Emergence Garden" "Change local cell rules and discover living patterns."
-   "Add Venture" "Solve arithmetic to blast incoming enemy ships."
-   "Figget-A-Balls" "Survive among evolving learners. Gather, build and watch rival lineages adapt."
-   "Euclid" "Living proofs, compass roses, and draggable geometry."})
-
 (def styles
   "#euclid-nav,#euclid-menu{font-family:system-ui,-apple-system,sans-serif;color:#eee9dd;font-size:14px;box-sizing:border-box}
    #euclid-nav{position:fixed;z-index:20;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));display:flex;align-items:center;gap:12px;padding:11px 15px;border:1px solid #ffffff28;border-radius:12px;background:#101719e8;box-shadow:0 4px 24px #0003;cursor:pointer;touch-action:manipulation;backdrop-filter:blur(12px)}
    #euclid-nav:hover{background:#243335;border-color:#ffffff50}
    #euclid-nav .menu-icon{font-size:20px;line-height:1}
    #euclid-nav .current-name{font-size:12px;color:#adbbb7;border-left:1px solid #ffffff28;padding-left:12px}
-   #euclid-nav:focus-visible,#euclid-menu button:focus-visible{outline:2px solid #edc778;outline-offset:4px}
+   #euclid-nav:focus-visible,#euclid-menu .sketch-card:focus-visible,#euclid-menu button:focus-visible{outline:2px solid #edc778;outline-offset:4px}
    #euclid-menu{width:min(460px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:0;border:1px solid #ffffff26;border-radius:20px;background:#121b1d;box-shadow:0 24px 100px #0009;overflow:auto;overscroll-behavior:contain}
    #euclid-menu::backdrop{background:#030909b8;backdrop-filter:blur(6px)}
    #euclid-menu .menu-shell{padding:24px}
@@ -34,7 +28,7 @@
    #euclid-menu .close-menu{width:36px;height:36px;flex-shrink:0;border:1px solid #ffffff25;border-radius:50%;color:#eee9dd;background:transparent;font-size:22px;cursor:pointer}
    #euclid-menu .close-menu:hover{background:#ffffff10}
    #euclid-menu .sketch-list{display:grid;gap:8px}
-   #euclid-menu .sketch-card{display:flex;align-items:center;gap:14px;width:100%;text-align:left;border:1px solid #ffffff14;border-radius:12px;background:#ffffff03;padding:16px;color:#eee9dd;cursor:pointer}
+   #euclid-menu .sketch-card{box-sizing:border-box;text-decoration:none;display:flex;align-items:center;gap:14px;width:100%;text-align:left;border:1px solid #ffffff14;border-radius:12px;background:#ffffff03;padding:16px;color:#eee9dd;cursor:pointer}
    #euclid-menu .sketch-card:hover{background:#ffffff08;border-color:#ffffff35}
    #euclid-menu .sketch-card[aria-current=true]{background:#a9c3b312;border-color:#9bb8a763}
    #euclid-menu .swatch{width:10px;height:34px;flex-shrink:0;border-radius:6px;background:var(--accent);box-shadow:0 0 18px color-mix(in srgb,var(--accent) 25%,transparent)}
@@ -84,22 +78,33 @@
     (set! (.-textContent list) "")
     (doseq [[index sketch] (registry/get-all-sketches)]
       (let [active? (= index @selected-sketch)
-            card (element "button" "sketch-card" nil)
+            url (routes/href (:name sketch))
+            card (element (if url "a" "button") "sketch-card" nil)
             swatch (element "span" "swatch" nil)
             copy (element "span" "card-copy" nil)]
-        (set! (.-type card) "button")
+        (if url (set! (.-href card) url) (set! (.-type card) "button"))
         (.setAttribute card "aria-current" (str active?))
         (.setAttribute swatch "aria-hidden" "true")
         (.setProperty (.-style swatch) "--accent" (str "rgb(" (str/join "," (:color sketch)) ")"))
         (.appendChild copy (element "span" "card-title" (:name sketch)))
         (.appendChild copy (element "span" "card-description"
-                                    (get descriptions (:name sketch) "An interactive generative sketch.")))
+                                    (routes/description (:name sketch))))
         (.appendChild card swatch)
         (.appendChild card copy)
         (.appendChild card (element "span" "card-status" (if active? "Active" "→")))
-        (.addEventListener card "click" (fn [_] (choose-sketch! index)))
+        (.addEventListener card "click"
+                          (fn [event]
+                            ;; Modified clicks keep native link behaviour.
+                            (when-not (or (.-ctrlKey event) (.-metaKey event)
+                                          (.-shiftKey event) (.-altKey event))
+                              (.preventDefault event)
+                              (routes/visit (:name sketch))
+                              (choose-sketch! index))))
         (.addEventListener card "keydown"
                           (fn [event]
+                            (when (and url (= " " (.-key event)))
+                              (.preventDefault event)
+                              (.click card))
                             (let [target (case (.-key event)
                                            "ArrowDown" (inc index)
                                            "ArrowUp" (dec index)

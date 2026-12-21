@@ -21,6 +21,14 @@ Euclid is a creative coding playground built with ClojureScript and Quil (Proces
 
 The app supports hot-reloading, so changes to your code will appear instantly.
 
+### Sharing sketches
+
+[Add Venture](https://pishty.uk/apps/euclid/add-venture/) and the other sketches open in the same JavaScript app. Copy the address after choosing a sketch or copy its menu link. Back and Forward switch sketches in the current document. The root opens Cellular Origins.
+
+The release packager reads `src/routes.js` and generates a small HTML entry for each slug. Each has its own canonical URL and preview metadata and loads the same fingerprinted JavaScript. For a new public route, also update the restricted receiver's path list and tests in the pishty.uk operations repo before publishing. The development server uses `?sketch=add-venture` and the other slugs.
+
+To test a packaged release, serve `dist/` with `python3 -m http.server 8147 --directory dist`. With Chrome and Playwright installed, run `EUCLID_URL=http://127.0.0.1:8147/ node test/rendering/routes.browser.mjs`.
+
 ## 🏗 Project Structure
 
 The project uses a **Registry & Manifest** pattern to manage sketches dynamically, with a clean separation between system code and user content.
@@ -81,7 +89,7 @@ Previous releases are retained for rollback. Server configuration, receiver test
 For a manual package after building:
 ```bash
 GITHUB_SHA=$(git rev-parse HEAD) node scripts/package-release.mjs
-(cd dist && tar -czf ../release.tar.gz index.html images/fav.png release.json js/main-*.js)
+(cd dist && tar -czf ../release.tar.gz index.html */index.html images/fav.png images/add-venture.jpg release.json js/main-*.js)
 ```
 Use a clean `dist/` directory for each build (GitHub runners start clean).
 

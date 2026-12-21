@@ -69,7 +69,7 @@ async function combat(mobile, gpu, earn=false) {
   await page.clock.install({time:new Date('2026-01-01T12:00:00Z')});
   await page.goto(url);
   await page.locator('#euclid-nav').click();
-  await page.locator('button.sketch-card').filter({hasText:'Add Venture'}).click();
+  await page.locator('.sketch-card').filter({hasText:'Add Venture'}).click();
   const layer = page.locator('[data-venture-gpu]');
   if (gpu) await layer.waitFor({state:'visible', timeout:10000});
   // Constrain the two-lane test to a single lane so the next ship

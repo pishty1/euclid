@@ -2,7 +2,7 @@
   (:require [manifest]
             [menu :as menu]
             [registry :as registry]
-            [quil.core :as q]))
+            ["./routes.js" :as routes]))
 
 
 (defn prevent-behavior [e]
@@ -30,8 +30,27 @@
   ([x]
    (clear-sketch)
    (if-let [sketch (registry/get-sketch x)]
-     (reset! current-sketch ((:start sketch)))
+     (do (reset! current-sketch ((:start sketch)))
+         (routes/syncTitle))
      (println x ": unknown sketch index"))))
+
+(defn location-index []
+  (let [name (routes/current)]
+    (or (some (fn [[index sketch]] (when (= name (:name sketch)) index))
+              (registry/get-all-sketches))
+        0)))
+
+;; The module entry point starts the chosen sketch once, after registration.
+(defonce navigation
+  (do
+    (reset! menu/selected-sketch (location-index))
+    (.addEventListener js/window "popstate"
+      (fn [_]
+        (let [index (location-index)]
+          (if (= index @menu/selected-sketch)
+            (routes/syncTitle)
+            (menu/choose-sketch! index)))))
+    true))
 
 (defn init []
   (add-watch menu/selected-sketch :switcher

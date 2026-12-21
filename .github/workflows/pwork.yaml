@@ -43,7 +43,7 @@ jobs:
           node --test test/rendering/figget*.test.cjs test/sketches/euclid_challenges.test.cjs
           npx shadow-cljs release prod
           node scripts/package-release.mjs
-          (cd dist && tar -czf ../release.tar.gz index.html images/fav.png release.json js/main-*.js)
+          (cd dist && tar -czf ../release.tar.gz index.html */index.html images/fav.png images/add-venture.jpg release.json js/main-*.js)
       - name: Configure restricted deployment credentials
         env:
           DEPLOY_KEY: ${{ secrets.EUCLID_DEPLOY_KEY }}
@@ -64,6 +64,11 @@ jobs:
             "https://pishty.uk/apps/euclid/release.json?verify=$GITHUB_SHA" > deployed.json
           node -e 'const d=require("./deployed.json"); if(d.commit!==process.env.GITHUB_SHA) process.exit(1)'
           curl --fail --silent --show-error --output /dev/null https://pishty.uk/apps/euclid/
+          for page in dist/*/index.html; do
+            slug=$(basename "$(dirname "$page")")
+            curl --fail --silent --show-error --retry 3 "https://pishty.uk/apps/euclid/$slug/" | cmp "$page" -
+          done
+          curl --fail --silent --show-error --retry 3 https://pishty.uk/apps/euclid/images/add-venture.jpg | cmp dist/images/add-venture.jpg -
       - name: Remove deployment key
         if: always()
         run: rm -f ~/.ssh/euclid
