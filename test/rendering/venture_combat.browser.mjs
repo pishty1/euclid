@@ -11,21 +11,26 @@ async function combat(mobile, gpu) {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(useGPU => {
     if (!useGPU) Object.defineProperty(navigator, 'gpu', {value:undefined});
-    // Count the unique base rectangles in a hull's sprite sheet. Multiple
-    // passes for glowing edges must not inflate the fragment count.
-    const draw = CanvasRenderingContext2D.prototype.drawImage;
-    window.reflections = new Set();
-    window.pieces = new Set();
-    window.atlases = new Set();
-    CanvasRenderingContext2D.prototype.drawImage = function(source, ...args) {
-      if (source instanceof HTMLCanvasElement && source.width===256 && source.height===576) {
-        window.reflections.add(args[0]);
+    // The first six groups contain animated hulls. The last contains
+    // mercury drops. Both renderers trace the same coloured drop rims.
+    const proto=CanvasRenderingContext2D.prototype;
+    const draw=proto.drawImage, arc=proto.arc;
+    window.hullFrames=new Set();
+    window.dropFrames=new Map();
+    window.shaderDrops=0;
+    proto.drawImage=function(source,...args) {
+      if (source instanceof HTMLCanvasElement && source.width===1152 && source.height===2016) {
+        if(args[1]>=1728)window.shaderDrops++;
+        else window.hullFrames.add(args[0]+','+args[1]);
       }
-      if (source instanceof HTMLCanvasElement && !source.isConnected && args[1]===1) {
-        window.atlases.add(source);
-        window.pieces.add(args[0]);
+      return draw.call(this,source,...args);
+    };
+    proto.arc=function(x,y,r,...args) {
+      if(r===0.93) {
+        const time=performance.now();
+        window.dropFrames.set(time,(window.dropFrames.get(time)||0)+1);
       }
-      return draw.call(this, source, ...args);
+      return arc.call(this,x,y,r,...args);
     };
     // Read the first equation the game paints without relying on compiler names.
     const paint = CanvasRenderingContext2D.prototype.fillText;
@@ -65,7 +70,12 @@ async function combat(mobile, gpu) {
       return {ring, hull};
     }, frame.toString('base64'));
   }
-  const reflections = await page.evaluate(() => window.reflections.size);
+  const reflections = await page.evaluate(() => window.hullFrames.size);
+  const peakDrops = () => page.evaluate(() => {
+    const count=Math.max(0,...window.dropFrames.values());
+    window.dropFrames.clear();
+    return count;
+  });
   assert.equal(reflections>10, gpu, 'WebGPU samples the moving metal finish');
   const ship = await highlights();
   assert.ok(ship.hull > 160, 'mercury hull visible inside the shield');
@@ -79,25 +89,35 @@ async function combat(mobile, gpu) {
   await page.keyboard.press('Enter');
   await page.clock.runFor(100);
   assert.equal(await shields.textContent(), '◆3');
+  assert.ok(await peakDrops()>0, 'incoming mercury droplets');
   await page.keyboard.press('p');
   await page.clock.runFor(1000);
   assert.ok((await highlights()).ring < 10, 'paused overlay is clear');
   assert.equal(await shields.textContent(), '◆3');
+  assert.equal(await peakDrops(),0,'paused flight emits no drops');
   await page.keyboard.press('p');
   await page.clock.runFor(travel);
   assert.equal(await shields.textContent(), '◆2');
+  assert.ok(await peakDrops()>=20,'shield returns a spray at contact');
+  await page.clock.runFor(600);
+  await peakDrops();
   await page.keyboard.type(String(answer));
   await page.keyboard.press('Enter');
   await page.clock.runFor(100);
   assert.equal(await score.textContent(), '★0');
-  assert.equal(await page.evaluate(() => window.pieces.size), 0);
+  const inFlight=await peakDrops();
+  assert.ok(inFlight>=2 && inFlight<=7,'a player drop and a short trail before impact');
   await page.clock.runFor(165);
   assert.equal(await score.textContent(), '★110');
-  const count = await page.evaluate(() => window.pieces.size);
-  assert.ok(count >= 20 && count <= 26, 'one ship breaks into distinct plates');
+  const count=await peakDrops();
+  assert.ok(count>=40 && count<=47,'a hull and the incoming drop split into separate beads');
+  assert.equal(await page.evaluate(() => window.shaderDrops>0),gpu);
   await page.clock.runFor(200);
-  assert.equal(await page.evaluate(() => window.pieces.size), count);
-  assert.equal(await page.evaluate(() => window.atlases.size), 1);
+  assert.ok(await peakDrops()>=18,'rebounding drops persist after impact');
+  await page.clock.runFor(1300);
+  await peakDrops();
+  await page.clock.runFor(90);
+  assert.equal(await peakDrops(),0,'the spray fully clears');
   assert.equal(await layer.isVisible(), gpu);
   assert.deepEqual(errors, []);
   await page.close();

@@ -1,58 +1,55 @@
 # Optional WebGPU renderer
 
-Add Venture uses a transparent WebGPU combat layer above the Quil game canvas.
-Wrong nonempty answers provoke one on-screen enemy (the partial-answer target,
-or the closest enemy). Its projectile costs one shield on arrival, then becomes
-a ship impact effect. Addition uses a three-pulse burst, subtraction a fast rail
-shot, multiplication four spread bolts, and division twin helix bolts. Player
-hits use a mint shot and an impact flash. Normal shots arrive after
-0.18 seconds, Twin Arc after 0.24 seconds, and Nova after 0.38 seconds. Selected
-ships remain visible at their impact coordinates during flight and cannot be
-targeted twice. Removal, points, blast audio, and streak rewards resolve at
-arrival; a wrong answer during flight still resets the streak. Arc grows towards
-its targets rather than drawing a complete beam before impact. Pausing freezes projectile
-travel and damage; replay clears pending shots. Canvas draws matching weapon
-patterns when WebGPU is unavailable. Arithmetic, scoring, and damage stay on the
-CPU; the combat readout identifies the effect renderer.
-The player ship turns when it fires and holds its heading after the answer
-clears. Shots originate at its rotated nose. A WebGPU distance field forms
-the hull, swept wings and cockpit with animated mercury reflections. Canvas
-draws a gradient version when WebGPU is unavailable or the ship must pass
-beneath an equation.
+Add Venture uses one WGSL mercury reflection function for the player's
+hull, shield, enemies and projectiles. A transparent WebGPU layer draws
+the player above the Quil game canvas. The ship turns to fire, recoils
+and holds its heading. A distance field forms the keel and swept wings.
+Canvas draws a gradient version when WebGPU is unavailable or an equation
+passes over the player.
 
-A WebGPU shader renders six brushed metal finishes into one texture at startup.
-The four arithmetic ships, stacked ships and both memory beacons sample this
-texture through their hull shapes. Highlights move with the game clock and
-stop on pause. The equation sits on a dark panel to keep it readable.
-Canvas gradients provide the finish while the shader loads or when WebGPU
-is unavailable.
+A second WebGPU pass at startup renders a 32-frame loop for each arithmetic
+and memory hull plus 32 lighting angles for droplets. These share a single
+1152 × 2016 texture. The silhouettes flex, forming bridges to small beads
+around the rim. Each hull samples the loop with its own phase on game time.
+Quil draws the equation on the dark centre and the moving drops along their
+paths. Canvas gradients and rounded shapes cover shader startup and devices
+without WebGPU.
 
-On impact each enemy hull is redrawn without the equation in a reusable
-transparent buffer. Distorted Voronoi cells split the armour into up to
-26 pieces for a direct hit, 29 for Twin Arc or 38 for Nova. Small chips
-cluster along the strike. Each hull uses one sprite sheet for the metal,
-hot cracks and reflections. Pixel coverage determines mass, centre and
-inertia. Opposing impulses along shared cracks spin the fragments apart.
+Wrong nonempty answers provoke the partial-answer target or the closest
+enemy. Addition sends a three-drop burst, subtraction a fast single drop,
+multiplication four spreading drops and division a twin helix. Each attack
+costs one shield on arrival. Correct answers launch a mercury drop from
+the player's nose. Normal shots arrive after 0.18 seconds, Twin Arc after
+0.24 seconds and Nova after 0.38 seconds. Selected ships remain at their
+impact coordinates during flight and cannot be targeted twice. Removal,
+points, impact audio and streak rewards resolve at arrival. A wrong answer
+during flight still resets the streak. Pausing freezes the simulation and
+replay clears pending shots.
 
-The 2D simulation steps at 120 Hz on game time. Pieces from the same hull
-exchange momentum and spin on contact using circular approximations. They
-can bounce off the shield without dealing damage. The renderer projects a
-tumbling plate for each piece. Staggered bursts of hot gas cool to soot,
-sparks slow under drag, and fragments fade individually over 1.22 seconds.
-Both renderers draw the gas and fragments behind surviving equations.
-Run `node --test test/rendering/venture_fracture.test.cjs` for the physics checks.
+The incoming drop flattens on the near face of a hull or the shield rim,
+then sprays smaller beads back towards the source. A reusable buffer captures
+the struck silhouette without the equation. Distorted Voronoi cells divide it
+into up to 26 parcels for a direct hit, 29 for Twin Arc and 38 for Nova.
+Pixel coverage determines mass, centre and inertia. Opposing impulses at
+shared edges disperse the liquid along the strike.
+
+The 2D approximation steps at 120 Hz on game time. Droplets stretch along
+their path, then oscillate around a circular shape. Thin connections contract
+and break. Slow contacts within the same splash can merge after the first
+90 ms. Faster contacts transfer momentum and spin. Droplets can rebound off
+the shield without doing additional damage. The last drops fade by 1.22 seconds.
+Run `node --test test/rendering/venture_{drops,fracture}.test.cjs` for these checks.
 
 The mercury shield uses a small WebGPU quad around the player. Ripples,
 reflections and orbiting droplets follow the game clock. Incoming shots strike
 the rim and send a ripple across it. Shield gains thicken the ring, and it
 fades near passing equations. Canvas uses the same clock and hit direction
-with a silver gradient. Firing adds visual recoil and a muzzle flash. Shots
-leave luminous trails and impacts send sparks along the flight direction.
+with a silver gradient. An incoming shot throws a spray of mercury back off the rim.
 These effects do not change hit timing, damage or targeting.
 
 With a production build served locally, run
 `EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
-using Playwright and Chrome with WebGPU. The test checks the ship, shield, moving armour highlights and fracture sprites,
+using Playwright and Chrome with WebGPU. The test checks the ship, shield, animated hulls, droplet trails and impact spray,
 pausing in flight, damage and score timing on desktop and emulated mobile,
 including mobile with WebGPU disabled.
 
@@ -172,8 +169,8 @@ existing charge, and do not build charge or qualify the wave for a perfect bonus
 Incoming enemy projectiles remain active. Each launch has a coloured pulse,
 targeted combat effects, and a distinct sound. Weapons are blocked while paused
 or editing settings and unavailable outside active play.
-Arc's 0.85-second effect sends branching blue lightning to its two targets.
-Nova's 1.8-second sequence launches curling violet comets and applies a
+Arc's 0.85-second effect sends blue droplets along two curved paths.
+Nova's 1.8-second sequence launches curling violet droplets and applies a
 stronger impulse at each target, with an edge pulse on impact.
 Captured target positions remap on resize and clear on a new flight.
 

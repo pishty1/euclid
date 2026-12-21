@@ -6,6 +6,7 @@
             [viewport :as viewport]
             [menu :as menu]
             ["../rendering/venture_gpu.js" :as gpu]
+            ["../rendering/venture_drops.js" :as drops]
             ["../rendering/venture_armour.js" :as armour]
             ["../rendering/venture_fracture.js" :as fracture]
             ["../rendering/venture_audio.js" :as audio]
@@ -342,7 +343,7 @@
 
 (defn new-game [state]
   (merge state {:mode :playing :wave 1 :score 0 :combo 0 :shields 3
-                :shield-charge 0 :shield-bloom 0 :shield-reason "" :special-pulse 0 :special-duration 0 :special-targets [] :special-name "" :wave-perfect? true :wave-shield-earned? false :wave-reward-checked? false
+                :shield-charge 0 :shield-bloom 0 :shield-reason "" :special-pulse 0 :special-duration 0 :special-name "" :wave-perfect? true :wave-shield-earned? false :wave-reward-checked? false
                 :enemies [] :effects [] :memory-queue [] :memory-introduced? false :memory-pairs-spawned 0 :spawned 0 :used-equations #{} :spawn-timer 0
                 :next-id 0 :input "" :message "" :message-timer 0
                 :ship-angle 0 :aim-target nil :aim-until 0
@@ -529,7 +530,6 @@
           (assoc :shields (- (:shields state) cost) :input ""
                  :wave-perfect? false :special-name name :special-pulse (if (= key "arc") 0.85 1.8)
                  :special-duration (if (= key "arc") 0.85 1.8)
-                 :special-targets (mapv #(select-keys % [:lane :progress]) victims)
                  :message (str name " / -" cost " SHIELD" (if (> cost 1) "S" "")) :message-timer 1.5
                  :ship-angle (aim-angle state target) :aim-target (select-keys target [:lane :progress])
                  :aim-until (+ (:clock state) 0.5))
@@ -669,7 +669,6 @@
         (merge (viewport-insets))
         (assoc :width width :height height :lanes lanes)
         (update :aim-target #(when % (remap %)))
-        (update :special-targets #(mapv remap (or % [])))
         (update :enemies #(mapv remap %))
         (update :effects #(mapv remap %)))))
 
@@ -783,9 +782,6 @@
     (q/push-matrix)
     (q/translate x y)
     (q/no-stroke)
-    (when-not (:wreck? state)
-      (apply q/fill (conj color 12))
-      (q/ellipse 0 0 64 64))
     (when targeted?
       (q/no-fill) (q/stroke 133 255 227 220) (q/stroke-weight 1.5)
       (q/ellipse 0 0 64 64))
@@ -959,77 +955,29 @@
   (doseq [{:keys [wreck age duration] :as effect} (:effects state)
           :when (and wreck (< (- age duration) 1.22))]
     (let [[_ [x y]] (effect-points state effect)]
-      (fracture/draw (:context state) wreck x y (- age duration)))))
+      (fracture/draw (:context state) (:gpu state) wreck x y (- age duration)
+                     (css-color (:color (enemy-styles (:operation (:hull effect)))))))))
 
-(defn gpu-effect [state {:keys [age duration operation kind] :as effect}]
-  (let [[[sx sy] [tx ty]] (effect-points state effect)]
-    (into-array [sx sy tx ty age duration (:id (get weapons operation))
-                 ({:hit 0 :incoming 1 :ship-hit 2} kind)])))
-
-(defn draw-effects-canvas [state]
-  (doseq [{:keys [age duration operation kind] :as effect} (:effects state)]
-    (let [[[sx sy] [tx ty]] (effect-points state effect)
-          color (:color (get enemy-styles operation (:add enemy-styles)))
-          t (min 1 (/ age duration))
-          dx (- tx sx) dy (- ty sy) distance (max 1 (Math/hypot dx dy))
-          nx (/ (- dy) distance) ny (/ dx distance)
-          incoming? (= kind :incoming)]
-      (when (and (not= kind :ship-hit) (< age duration))
-        (let [tint (if incoming? color [100 255 218])]
-          (q/no-stroke) (apply q/fill (conj tint (* 180 (Math/exp (* -29 age)))))
-          (q/ellipse sx sy 18 18)
-          (if (or (not incoming?) (= operation :subtract))
-            (let [x (+ sx (* t dx)) y (+ sy (* t dy))]
-              (doseq [[width alpha] [[9 32] [4 95] [1.5 255]]]
-                (apply q/stroke (conj tint alpha)) (q/stroke-weight width)
-                (q/line sx sy x y))
-              (q/no-stroke) (apply q/fill (conj tint 90)) (q/ellipse x y 18 18)
-              (q/fill 235 255 255) (q/ellipse x y 6 6))
-            (doseq [i (range (case operation :add 3 :multiply 4 :divide 2 1))]
-              (let [at (max 0 (- t (if (= operation :add) (* i 0.04) 0)))
-                    offset (case operation
-                             :multiply (* (- i 1.5) 10 (Math/sin (* t Math/PI)))
-                             :divide (* (if (zero? i) -1 1) 9 (Math/sin (* t 25)) (Math/sin (* t Math/PI))) 0)
-                    x (+ sx (* at dx) (* nx offset)) y (+ sy (* at dy) (* ny offset))]
-                (apply q/stroke (conj color 125)) (q/stroke-weight 2)
-                (let [tail (min 18 (* at distance))]
-                  (q/line x y (- x (* ny tail)) (+ y (* nx tail))))
-                (q/no-stroke) (apply q/fill (conj color 55)) (q/ellipse x y 16 16)
-                (apply q/fill color) (q/ellipse x y 6 6)
-                (q/fill 255 255 245) (q/ellipse x y 3 3))))))
-      (let [blast-age (if (= kind :ship-hit) age (- age duration))]
-        (when (and (not incoming?) (<= 0 blast-age 0.64))
-          ;; Canvas counterpart to the ballistic WebGPU sparks.
-          (q/stroke-weight 1.2)
-          (doseq [i (range 36)]
-            (let [angle (+ (* i 2.39996) (* tx 0.13))
-                  speed (+ 96 (* 490 (Math/pow (Math/sin (* i 17.2)) 4)))
-                  life (+ 0.14 (* 0.5 (Math/abs (Math/sin (* i 3.7)))))
-                  drag (Math/exp (* -3.5 blast-age))
-                  travel (* speed (/ (- 1 drag) 3.5))
-                  vx (+ (Math/cos angle) (* 0.63 ny)) vy (- (Math/sin angle) (* 0.63 nx))
-                  x (+ tx (* travel vx)) y (+ ty (* travel vy))
-                  streak (* speed drag 0.022)]
-              (when (< blast-age life)
-                (apply q/stroke (conj (if (= kind :ship-hit) color [255 192 101])
-                                      (* 240 (- 1 (/ blast-age life)))))
-                (q/line x y (+ x (* streak vx)) (+ y (* streak vy)))))))))))
+(defn draw-drops [state effects]
+  (doseq [{:keys [age duration operation kind power] :as effect} effects
+          :when (< (if (= kind :ship-hit) age (- age duration)) 0.55)]
+    (let [[[sx sy] [tx ty]] (effect-points state effect)]
+      (drops/draw (:context state) (:gpu state) sx sy tx ty age duration
+                  (:id (weapons operation)) (name kind) (or power 1)))))
 
 (defn draw-combat [state]
   (let [hidden? (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state)))
         effects (if hidden? [] (:effects state))
         kick (recoil state)
         shield (shield-settings state kick)
-        rendered? (gpu/draw (:gpu state) (:width state) (:height state)
-                            (into-array (map #(gpu-effect state %) effects)) shield)]
+        rendered? (gpu/draw (:gpu state) (:width state) (:height state) shield)]
     (when-not hidden? (draw-wreckage state))
     ;; When an equation passes over the player, draw the ship below it.
     (when-not (and rendered? shield)
       (gpu/drawShip (:context state) (ship-x state) (ship-y state) (:ship-angle state) kick (:clock state)))
     (doseq [enemy (:enemies state)] (draw-enemy state enemy false))
-    (when-not rendered?
-      (when shield (gpu/drawShield (:context state) shield))
-      (draw-effects-canvas (assoc state :effects effects)))))
+    (when (and shield (not rendered?)) (gpu/drawShield (:context state) shield))
+    (draw-drops state effects)))
 
 (defn draw-shield-gain [state]
   (when (and (pos? (:shield-bloom state 0)) (= :playing (:mode state))
@@ -1086,44 +1034,10 @@
     (let [duration (:special-duration state 1.1)
           age (- duration (:special-pulse state)) fade (/ (:special-pulse state) duration)
           x (ship-x state) y (ship-y state) nova? (= "NOVA STRIKE" (:special-name state))]
-      (if-not nova?
-        ;; Twin Arc: two sharp, forked electric discharges.
-        (doseq [target (:special-targets state)]
-          (let [tx (lane-x state (:lane target)) ty (enemy-y state target)
-                dx (- tx x) dy (- ty y) distance (max 1 (Math/hypot dx dy))
-                nx (/ (- dy) distance) ny (/ dx distance)
-                front (min 1 (/ age 0.24))
-                strength (* fade (+ 0.55 (* 0.45 (Math/pow (Math/sin (* age 32)) 2))))]
-            (doseq [j (range 10) :when (< (/ j 10) front)]
-              (let [a (/ j 10) b (min front (/ (inc j) 10))
-                    offset (fn [t] (* 12 (Math/sin (* t Math/PI))
-                                      (Math/sin (+ (* t 53) (* age 45)))))
-                    ax (+ x (* dx a) (* nx (offset a))) ay (+ y (* dy a) (* ny (offset a)))
-                    bx (+ x (* dx b) (* nx (offset b))) by (+ y (* dy b) (* ny (offset b)))]
-                (q/stroke 90 170 255 (* 55 strength)) (q/stroke-weight 8) (q/line ax ay bx by)
-                (q/stroke 180 240 255 (* 230 strength)) (q/stroke-weight 1.6) (q/line ax ay bx by)
-                (when (zero? (mod j 3))
-                  (q/stroke 105 205 255 (* 140 strength)) (q/stroke-weight 1)
-                  (q/line bx by (+ bx (* nx 18)) (+ by (* ny 18))))))))
-        ;; Nova launches three comets. Each uses the same physical break-up
-        ;; as a direct hit, with a higher impulse and more fragments.
-        (do
-          (doseq [target (:special-targets state)]
-            (let [tx (lane-x state (:lane target)) ty (enemy-y state target)
-                  dx (- tx x) dy (- ty y) distance (max 1 (Math/hypot dx dy))
-                  nx (/ (- dy) distance) ny (/ dx distance)
-                  flight (min 1 (/ age 0.38))]
-              (when (< age 0.38)
-                (doseq [i (range 10)]
-                  (let [t (max 0 (- flight (* i 0.035)))
-                        bend (* 38 (Math/sin (* t Math/PI)))
-                        px (+ x (* dx t) (* nx bend)) py (+ y (* dy t) (* ny bend))
-                        size (max 2 (- 16 (* i 1.3)))]
-                    (q/no-stroke) (q/fill 220 130 255 (* 170 (- 1 (/ i 10))))
-                    (q/ellipse px py size size)
-                    (when (zero? i) (q/fill 255 244 221 245) (q/ellipse px py 7 7)))))))
-          (q/no-fill) (q/stroke 225 145 255 (* 100 fade (Math/exp (* -4 (Math/abs (- age 0.38))))))
-          (q/stroke-weight 3) (q/rect 2 2 (- (:width state) 4) (- (:height state) 4))))
+      ;; Both specials launch through the same liquid projectile renderer.
+      (when nova?
+        (q/no-fill) (q/stroke 225 145 255 (* 100 fade (Math/exp (* -4 (Math/abs (- age 0.38))))))
+        (q/stroke-weight 3) (q/rect 2 2 (- (:width state) 4) (- (:height state) 4)))
       (q/no-stroke) (if nova? (q/fill 240 175 255 (* 255 fade)) (q/fill 150 220 255 (* 255 fade)))
       (q/text-align :center :center) (q/text-size (if nova? 16 11))
       (q/text (:special-name state) x (- y 68))

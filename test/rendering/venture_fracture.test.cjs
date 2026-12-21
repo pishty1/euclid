@@ -83,3 +83,23 @@ test('Nova produces more shards than a normal hit, with stable finite trajectori
     }
   }
 });
+
+test('slow droplets coalesce, conserving mass, area and momentum before drag',()=>{
+  const base={y:0,angle:0,spin:0,life:1,drag:1,vx:0,vy:0,inertia:80};
+  const a={...base,x:-2,radius:3,mass:9,vx:16};
+  const b={...base,x:2,radius:4,mass:16,vx:-9};
+  advance({tick:12,bodies:[a,b]},13/120,0,200,36);
+  assert.equal(a.life,0);
+  close(b.mass,25);close(b.radius,5);close(b.vx,0);
+  close(b.x,14/25);
+  assert.ok(b.strain>0);
+});
+
+test('a stretched bead overshoots, then rounds up under surface tension',()=>{
+  const p={x:0,y:0,radius:5,angle:0,spin:0,life:1,drag:1,vx:0,vy:0,strain:0.8,rate:0};
+  const wreck={tick:0,bodies:[p]};
+  advance(wreck,0.075,0,200,36);
+  assert.ok(p.strain<0);
+  advance(wreck,0.75,0,200,36);
+  assert.ok(Math.abs(p.strain)<0.01);
+});

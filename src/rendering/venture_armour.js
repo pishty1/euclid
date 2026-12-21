@@ -1,30 +1,84 @@
-// Pre-shade the six metals once. Pan each plate's reflection with game
-// time, so the same pixels can also be sampled by the fracture simulation.
-const shader = `
+// Bake one loop of each distance field, so a full formation can be drawn
+// below its text without a GPU readback per enemy or per frame.
+const silver=require('./venture_silver.js');
+const cols=8, rows=4, width=144, height=72, frames=cols*rows;
+const shader=`
+${silver}
 @vertex fn metalVertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
   let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
   return vec4f(p*2.-1.,0.,1.);
 }
+fn fuse(a:f32,b:f32)->f32 {
+  let k=max(0.,5.-abs(a-b));
+  return min(a,b)-k*k/20.;
+}
+fn capsule(p:vec2f,span:f32,r:f32)->f32 {
+  return length(vec2f(max(0.,abs(p.x)-span),p.y))-r;
+}
+fn triangle(p:vec2f)->f32 {
+  return max(p.y-20.,dot(vec2f(abs(p.x),-p.y-27.),vec2f(0.68,0.733)));
+}
 @fragment fn metalLight(@builtin(position) pixel:vec4f)->@location(0) vec4f {
-  let metals=array<vec3f,6>(
-    vec3f(1.,0.61,0.17), vec3f(1.,0.28,0.37), vec3f(0.61,0.4,1.),
-    vec3f(0.17,0.64,1.), vec3f(1.,0.8,0.3), vec3f(1.,0.27,0.77));
-  let tint=metals[u32(pixel.y)/96u];
-  let uv=vec2f(pixel.x/256.,fract(pixel.y/96.))*2.-1.;
-  // Rolled alloy reflecting the deck, horizon and overhead strip lights.
-  let grain=fract(sin(floor(pixel.y)*78.233+floor(pixel.x/12.)*12.9898)*43758.5453);
-  let n=normalize(vec3f(0.76*uv.x,uv.y+0.21*uv.x+0.03*(grain-0.5),1.));
-  let ray=reflect(vec3f(0.,0.,-1.),n);
-  let h=ray.y+0.14*ray.x;
-  let sky=mix(vec3f(0.24,0.36,0.52),vec3f(1.),smoothstep(-1.,-0.25,h));
-  let deck=mix(vec3f(0.045,0.07,0.14),vec3f(0.92,0.95,1.),smoothstep(0.02,0.95,h));
-  let env=mix(sky,deck,smoothstep(-0.24,-0.07,h));
-  let band=abs(ray.x+0.43*ray.z-0.18*ray.y);
-  let strip=1.-smoothstep(0.03,0.18,band);
-  let glint=1.-smoothstep(0.015,0.09,abs(h-0.58));
-  let alloy=mix(tint,vec3f(1.),0.15+0.18*abs(ray.x));
-  let light=env*alloy+mix(tint,vec3f(1.),0.7)*(0.75*strip+0.57*glint);
-  return vec4f(light+0.045*(grain-0.5),1.);
+  let cell=floor(pixel.xy/vec2f(${width}.,${height}.));
+  let p=pixel.xy-(cell+0.5)*vec2f(${width}.,${height}.);
+  let kind=u32(cell.y)/${rows}u;
+  let frame=u32(cell.x)+u32(cell.y)%${rows}u*${cols}u;
+  let t=6.2831853*f32(frame)/${frames}.;
+  let colours=array<vec3f,6>(
+    vec3f(1.,0.62,0.12),vec3f(1.,0.2,0.36),vec3f(0.66,0.37,1.),
+    vec3f(0.12,0.61,1.),vec3f(1.,0.83,0.23),vec3f(1.,0.25,0.78));
+  let tint=colours[min(kind,5u)];
+  let wave=sin(p.x*0.15+t)+0.68*cos(p.y*0.22-2.*t);
+  let pulse=sin(t+p.x*0.038);
+  let q=abs(p);
+  var d=capsule(p,27.,19.);
+  var glass=capsule(p,28.,12.6);
+  if(kind==0u) {
+    // A cruciform mass with two lobes breathing out of the keel.
+    d=fuse(d,taper(q,vec2f(0.,10.),vec2f(0.,22.+1.6*pulse),13.,5.));
+    d=fuse(d,length(q-vec2f(49.+3.*sin(t),0.))-4.);
+  } else if(kind==1u) {
+    d=fuse(d,taper(vec2f(q.x,p.y),vec2f(32.,9.),vec2f(54.,-14.+3.*pulse),9.,2.));
+    d=fuse(d,length(vec2f(p.x,p.y-20.-2.*pulse))-5.);
+  } else if(kind==2u) {
+    d=fuse(d,taper(q,vec2f(34.,8.),vec2f(51.+2.*pulse,23.+2.*pulse),9.,2.8));
+  } else if(kind==3u) {
+    d=fuse(d,capsule(p,48.,6.));
+    d=fuse(d,length(q-vec2f(0.,23.+2.*pulse))-5.6);
+  } else if(kind==4u) {
+    d=length(p*vec2f(0.46,1.))-24.;
+    glass=d+7.;
+  } else {
+    d=triangle(p)+1.;
+    glass=d+6.8;
+  }
+  // Satellites separate and then neck back into the molten rim.
+  let centre=select(vec2f(56.,6.),vec2f(52.,17.),kind==5u);
+  let orbit=centre+vec2f(5.*sin(t+0.05*p.x),4.*cos(t));
+  d=fuse(d,length(vec2f(q.x,p.y)-orbit)-3.25);
+  d=fuse(d,length(vec2f(q.x,p.y)-orbit-vec2f(5.,-5.))-1.6);
+  d+=0.87*wave;
+  let depth=max(d,-glass);
+  let surface=depth+0.72*sin(0.26*p.x+0.24*p.y-2.*t);
+  let slope=vec2f(dpdx(surface),dpdy(surface));
+  // Last row group is a sphere lit from different angles. Counter-rotate
+  // the sampling normal when a jet stretches along its velocity.
+  if(kind==6u) {
+    let n=vec2f(dot(p,vec2f(cos(t),-sin(t))),dot(p,vec2f(sin(t),cos(t))))/10.;
+    let r=length(n);
+    let metal=silver(10.*n,0.,n/max(r,0.01),r-1.,1.,0.,0.);
+    let gleam=1.-smoothstep(0.04,0.2,length(n-vec2f(-0.34,-0.5)));
+    let light=pow(metal*vec3f(0.92,0.84,0.83),vec3f(1.65))+gleam+0.18*smoothstep(0.82,1.,r);
+    let alpha=1.-smoothstep(0.84,1.05,r);
+    return vec4f(light*alpha,alpha);
+  }
+  let metal=(silver(p,t,slope,depth-0.5,5.5,0.,0.)+
+             silver(p,t,slope,depth+0.5,5.5,0.,0.))*0.5;
+  let rim=1.-smoothstep(0.,1.9,abs(depth));
+  let chrome=pow(metal,vec3f(1.25))*mix(vec3f(1.),tint,0.56)+0.08*tint+rim*0.44*tint;
+  let panel=vec3f(0.018,0.052,0.085)+tint*0.075*smoothstep(-12.,0.,glass);
+  let cover=1.-smoothstep(-0.8,0.8,d);
+  return vec4f(mix(panel,chrome,smoothstep(-0.6,0.6,glass))*cover,cover);
 }`;
 
 async function bake(device,format) {
@@ -34,9 +88,9 @@ async function bake(device,format) {
     fragment:{module,entryPoint:'metalLight',targets:[{format}]}
   });
   const target=document.createElement('canvas');
-  target.width=256; target.height=6*96;
+  target.width=width*cols; target.height=height*rows*7;
   const context=target.getContext('webgpu');
-  context.configure({device,format});
+  context.configure({device,format,alphaMode:'premultiplied'});
   const encoder=device.createCommandEncoder();
   const pass=encoder.beginRenderPass({colorAttachments:[{
     view:context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',
@@ -54,126 +108,81 @@ async function bake(device,format) {
   return sheet;
 }
 
-function polygon(points) {
-  const path=new Path2D();
-  for (const [x,y] of points) path.lineTo(x,y);
-  path.closePath();
-  return path;
+function tile(ctx,sheet,kind,phase,w,h) {
+  const index=(Math.floor(phase*frames)%frames+frames)%frames;
+  const x=(index%cols)*width, y=(kind*rows+Math.floor(index/cols))*height;
+  if(kind===6) {
+    ctx.drawImage(sheet,x+width/2-11,y+height/2-11,22,22,-1.1,-1.1,2.2,2.2);
+  } else ctx.drawImage(sheet,x,y,width,height,-w/2,-h/2,w,h);
 }
 
-function frame(r,h,cut) {
-  return polygon([[-r+cut,-h],[r-cut,-h],[r,-h+cut],[r,h-cut],
-                  [r-cut,h],[-r+cut,h],[-r,h-cut],[-r,-h+cut]]);
-}
-
-function coat(ctx, sheet, kind, phase, path, r, h, colour) {
-  const offset=Math.sin(phase), roll=Math.cos(phase*0.87);
-  ctx.save();
-  ctx.lineJoin='round';
-  ctx.strokeStyle='#030b17'; ctx.lineWidth=2.8; ctx.stroke(path);
-  ctx.clip(path);
-  if (sheet) {
-    ctx.drawImage(sheet,42+offset*40,kind*96+12+roll*10,172,72,-r,-h,2*r,2*h);
-  } else {
-    const g=ctx.createLinearGradient(-0.13*r,-h,0.13*r,h);
-    const seam=0.46+0.1*roll;
-    g.addColorStop(0,'#273850'); g.addColorStop(0.22,colour);
-    g.addColorStop(seam-0.06,'#f2f7ff'); g.addColorStop(seam,'#101828');
-    g.addColorStop(0.82,colour); g.addColorStop(1,'#34465f');
-    ctx.fillStyle=g; ctx.fillRect(-r,-h,2*r,2*h);
-    const x=offset*r*0.8;
-    const shine=ctx.createLinearGradient(x-r*0.23,0,x+r*0.23,0);
-    shine.addColorStop(0,'#ffffff00'); shine.addColorStop(0.5,'#ffffffa0'); shine.addColorStop(1,'#ffffff00');
-    ctx.fillStyle=shine; ctx.fillRect(-r,-h,2*r,2*h);
+function drawHull(ctx,renderer,kind,colour,labelWidth,time,id) {
+  const phase=time*0.53+id*0.38197;
+  const scale=kind>=4?labelWidth/106:Math.max(0.86,labelWidth/82);
+  if (renderer?.armour) {
+    tile(ctx,renderer.armour,kind,phase,width*scale,height);
+    return;
   }
-  const bevel=ctx.createLinearGradient(-r*0.24,-h,r*0.24,h);
-  bevel.addColorStop(0,'#ffffffdb'); bevel.addColorStop(0.4,colour);
-  bevel.addColorStop(0.7,'#16263bbb'); bevel.addColorStop(1,'#a6b8c8bb');
-  ctx.lineWidth=2; ctx.strokeStyle=bevel; ctx.stroke(path);
-  ctx.restore();
-}
-
-function lamp(ctx,x,y,r,colour) {
-  ctx.fillStyle='#0b1725'; ctx.beginPath(); ctx.arc(x,y,r+1.2,0,2*Math.PI); ctx.fill();
-  ctx.fillStyle=colour; ctx.beginPath(); ctx.arc(x,y,r,0,2*Math.PI); ctx.fill();
-  ctx.fillStyle='#ffffff'; ctx.beginPath(); ctx.arc(x,y-0.3,r*0.46,0,2*Math.PI); ctx.fill();
-}
-
-const hulls = {
-  add:polygon([[-9,-24],[9,-24],[12,-11],[25,-8],[29,0],[25,8],[12,11],
-               [9,24],[-9,24],[-12,11],[-25,8],[-29,0],[-25,-8],[-12,-11]]),
-  subtract:polygon([[-31,-5],[-20,-20],[-6,-10],[0,-13],[6,-10],[20,-20],[31,-5],
-                    [24,12],[8,14],[6,24],[-6,24],[-8,14],[-24,12]]),
-  fin:polygon([[3,4],[20,8],[28,24],[13,21]]),
-  rail:frame(29,9,6),
-  pod:frame(12,7,4)
-};
-
-// Work in local ship coordinates. Both the main canvas and the impact
-// buffer use these silhouettes. The equation is drawn afterwards by Quil.
-function drawHull(ctx,renderer,kind,colour,width,time,id) {
-  const sheet=renderer?.armour;
-  const phase=1.65*time+id*2.4+kind;
-  const r=width/2;
+  // Animated gradient and rounded lobes for Canvas-only devices.
   ctx.save();
-  ctx.rotate(0.045*Math.sin(time*1.8+id));
-  ctx.scale(Math.max(1.5,Math.min(2.5,width/48)),1);
-  const plate=(path,w,h,angle=phase)=>coat(ctx,sheet,kind,angle,path,w,h,colour);
-  if (kind===0) {
-    plate(hulls.add,29,24);
-    for (const sign of [-1,1]) {
-      lamp(ctx,0,sign*20,1.9,colour);
-      lamp(ctx,sign*26,0,1.6,colour);
+  ctx.scale(scale,1);
+  const t=phase*2*Math.PI, pulse=Math.sin(t);
+  const g=ctx.createLinearGradient(-17,-24,17,24);
+  const seam=0.47+0.08*pulse;
+  g.addColorStop(0,'#122536');g.addColorStop(0.1,colour);g.addColorStop(0.18,'#fff');
+  g.addColorStop(0.24,'#264662');
+  g.addColorStop(seam-0.08,colour); g.addColorStop(seam,'#0c2234');
+  g.addColorStop(0.71,colour); g.addColorStop(0.86,'#fff'); g.addColorStop(1,'#1e3439');
+  ctx.fillStyle=g;ctx.strokeStyle=colour;ctx.lineWidth=1.3;
+  function lobe(x,y,rx,ry,angle=0) {
+    ctx.beginPath();ctx.ellipse(x,y,rx,ry,angle,0,2*Math.PI);ctx.fill();
+  }
+  if(kind===0) lobe(0,0,12,27+2*pulse);
+  if(kind===3) {
+    lobe(0,0,55,8);
+    for(const sign of [-1,1]) lobe(0,sign*(23+2*pulse),7,6);
+  }
+  for(const sign of [-1,1]) {
+    if(kind===1) lobe(sign*40,-2,20,8,-sign*0.65);
+    if(kind===2) for(const j of [-1,1]) lobe(sign*40,j*13,18,7,j*sign*0.69);
+    lobe(sign*(53+5*pulse),kind===5?17:5+3*Math.cos(t),3,3);
+  }
+  for(const inset of [0,6]) {
+    ctx.beginPath();
+    if(kind===4) ctx.ellipse(0,0,52-inset,24-inset,0,0,2*Math.PI);
+    else if(kind===5) {
+      ctx.moveTo(0,-29+1.5*inset);ctx.lineTo(53-2.3*inset,21-inset);
+      ctx.lineTo(-53+2.3*inset,21-inset);ctx.closePath();
+    } else {
+      const h=19-inset+(inset?0:pulse);
+      ctx.roundRect(-46+inset,-h,92-2*inset,2*h,h);
     }
-  } else if (kind===1) {
-    plate(hulls.subtract,31,24);
-    for (const sign of [-1,1]) {
-      lamp(ctx,sign*26,-5,1.8,colour);
-      ctx.fillStyle='#142233';ctx.fillRect(sign*2-0.8,16,1.6,7);
-    }
-  } else if (kind===2) {
-    for (const sx of [-1,1]) for (const sy of [-1,1]) {
-      ctx.save();ctx.scale(sx,sy);
-      plate(hulls.fin,28,24,phase+sx+sy*0.7);
-      lamp(ctx,22,18,1.45,colour);
-      ctx.restore();
-    }
-  } else {
-    plate(hulls.rail,29,9);
-    for (const sign of [-1,1]) {
-      ctx.save();ctx.translate(0,sign*(17+1.5*Math.sin(time*2+id)));
-      plate(hulls.pod,12,7,phase+sign);
-      lamp(ctx,0,sign*2.5,1.6,colour);
-      ctx.restore();
-      lamp(ctx,sign*26,0,1.5,colour);
-    }
+    if(inset)ctx.fillStyle='#06131d';
+    ctx.fill();ctx.stroke();
   }
   ctx.restore();
+}
 
-  // Chamfered armoured rim around a recessed, matte readout.
+function drawBeacon(ctx,renderer,echo,...args) {
+  drawHull(ctx,renderer,echo?5:4,...args);
+}
+
+function drop(ctx,renderer,x,y,angle,r,stretch,colour,heading=0) {
   ctx.save();
-  coat(ctx,sheet,kind,phase+0.55,frame(r,17,8),r,17,colour);
-  const glass=frame(r-4,13,6);
-  ctx.fillStyle='#06131d'; ctx.fill(glass);
-  ctx.strokeStyle='#030b13'; ctx.lineWidth=1.5; ctx.stroke(glass);
-  ctx.fillStyle=colour;
-  for (const sign of [-1,1]) ctx.fillRect(sign*(r-2)-1,-3,2,6);
+  ctx.translate(x,y);
+  ctx.rotate(angle);
+  ctx.scale(r*stretch,r/stretch);
+  if(renderer?.armour) {
+    tile(ctx,renderer.armour,6,(angle+heading)/(2*Math.PI)+0.5/frames);
+  } else {
+    const g=ctx.createLinearGradient(0,-1,0,1);
+    g.addColorStop(0,colour);g.addColorStop(0.27,'#fff');g.addColorStop(0.45,'#182839');
+    g.addColorStop(0.8,colour);g.addColorStop(1,'#fff');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,1,0,Math.PI*2);ctx.fill();
+  }
+  ctx.strokeStyle=colour;ctx.lineWidth=0.14;
+  ctx.beginPath();ctx.arc(0,0,0.93,0,2*Math.PI);ctx.stroke();
   ctx.restore();
 }
 
-function drawBeacon(ctx,renderer,echo,colour,width,time,id) {
-  const r=width/2;
-  const shape=inset=>{
-    if (echo) return polygon([[0,-30+inset*1.45],[r-inset*2.3,22-inset],[-r+inset*2.3,22-inset]]);
-    const path=new Path2D();
-    path.ellipse(0,0,r-inset,23-inset,0,0,Math.PI*2);
-    return path;
-  };
-  ctx.save();
-  coat(ctx,renderer?.armour,echo?5:4,time*1.65+id,shape(0),r,30,colour);
-  ctx.fillStyle=echo?'#110d1d':'#05191d';
-  ctx.fill(shape(4));
-  ctx.restore();
-}
-
-module.exports={bake,drawHull,drawBeacon};
+module.exports={bake,drawHull,drawBeacon,drop};

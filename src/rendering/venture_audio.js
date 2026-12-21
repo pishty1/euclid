@@ -107,15 +107,27 @@ function play(kind,operation){
   if(kind==='arc'){tone(1350,180,0.3,0.16,'triangle','effects',time);tone(900,140,0.3,0.12,'sine','effects',time+0.04);}
   if(kind==='nova'){noise(0.45,0.16,2200,'effects',time);tone(70,25,0.5,0.2,'sine','effects',time);tone(450,90,0.4,0.1,'sawtooth','effects',time);}
   if(kind==='restore')for(let i=0;i<3;i++)tone(440*Math.pow(2,i/3),440*Math.pow(2,i/3),0.16,0.09,'sine','effects',time+i*0.1);
-  if(kind==='player')tone(1050,190,0.14,0.16,'triangle','effects',time);
+  if(kind==='player'){
+    tone(420,1350,0.067,0.105,'sine','effects',time);
+    tone(700,155,0.13,0.105,'triangle','effects',time+0.014);
+  }
   if(kind==='enemy'){
     if(operation==='add')for(let i=0;i<3;i++)tone(380,160,0.06,0.09,'square','effects',time+i*0.055);
     if(operation==='subtract'){tone(1200,65,0.16,0.13,'sawtooth','effects',time);noise(0.055,0.1,5000,'effects',time);}
     if(operation==='multiply')for(let i=0;i<4;i++)tone(240+i*90,70+i*25,0.12,0.075,'triangle','effects',time+i*0.02);
     if(operation==='divide'){tone(620,160,0.22,0.1,'sine','effects',time);tone(180,700,0.22,0.1,'sine','effects',time+0.04);}
   }
-  if(kind==='blast'){noise(0.32,0.13,1300,'effects',time);tone(95,26,0.3,0.16,'sine','effects',time);duckUntil=time+0.2;levels();}
-  if(kind==='shield'){noise(0.16,0.15,2600,'effects',time);tone(360,65,0.24,0.13,'sawtooth','effects',time);tone(820,420,0.12,0.06,'sine','effects',time);}
+  if(kind==='blast'||kind==='shield'){
+    // A heavy contact, a short splash and rising pings as droplets separate.
+    const shield=kind==='shield';
+    tone(shield?320:172,shield?64:42,0.23,0.16,'sine','effects',time);
+    noise(0.085,0.10,3600,'effects',time);
+    const root=shield?290:460;
+    for(const [i,ratio] of [1,1.67,1.21,2.13].entries()){
+      tone(root*ratio,root*ratio*2.45,0.085,0.078/(1+i*0.55),'sine','effects',time+0.017+i*i*0.014);
+    }
+    if(!shield){duckUntil=time+0.2;levels();}
+  }
   if(kind==='wave')for(let i=0;i<3;i++)tone([660,880,1100][i],[660,880,1100][i],0.2,0.11,'triangle','effects',time+i*0.12);
   if(kind==='over')for(let i=0;i<4;i++)tone([440,330,220,110][i],[440,330,220,110][i],0.3,0.12,'triangle','effects',time+i*0.18);
 }
