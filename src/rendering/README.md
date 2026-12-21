@@ -19,6 +19,20 @@ the answer clears. Shots originate at its rotated nose. Enemy hulls have distinc
 armour panels and glowing weapon mounts. Hit effects combine an initial flash,
 two shockwaves, sparks, and tumbling shards, with 64 GPU sprites per impact.
 
+The mercury shield uses a small WebGPU quad around the player. Ripples,
+reflections and orbiting droplets follow the game clock. Incoming shots strike
+the rim and send a ripple across it. Shield gains thicken the ring, and it
+fades near passing equations. Canvas uses the same clock and hit direction
+with a silver gradient. Firing adds visual recoil and a muzzle flash. Shots
+leave luminous trails and impacts send sparks along the flight direction.
+These effects do not change hit timing, damage or targeting.
+
+With a production build served locally, run
+`EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
+using Playwright and Chrome with WebGPU. The test checks shield visibility,
+pausing in flight, damage and score timing on desktop and emulated mobile,
+including mobile with WebGPU disabled.
+
 Weapon-name captions are omitted under enemy ships. Stacks start at wave 4 and remain one moving target: solve the lower equation first, then apply the upper
 ships’ operations and adjacent operands, in bottom-to-top order. A lower `4 + 9` with upper `× 3` needs
 `39`. An upward connector indicates the order; normal arithmetic precedence

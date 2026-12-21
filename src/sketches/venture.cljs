@@ -371,6 +371,7 @@
   (let [width (q/width) height (.-innerHeight js/window)
         overlay (.querySelector js/document "#sketch canvas:not([data-venture-gpu])")]
     (assoc (new-game (merge (viewport-insets) {:width width :height height
+                     :context (when overlay (.getContext overlay "2d"))
                      :gpu (when overlay (gpu/create (.getElementById js/document "sketch") overlay))
                      :lanes (max 2 (min 7 (int (/ width 160))))
                      :stars (mapv (fn [_] {:x (q/random 1) :y (q/random 1) :depth (q/random 0.2 1)})
@@ -732,11 +733,15 @@
       (q/ellipse (* x (:width state)) py (* depth 2) (* depth 2)))))
 
 (defn draw-ship [state]
-  (let [x (ship-x state) y (ship-y state)]
+  (let [x (ship-x state) y (ship-y state)
+        shot (last (filter #(and (= :hit (:kind %)) (not (:silent? %))) (:effects state)))
+        kick (if shot (max 0 (- 1 (/ (:age shot) 0.15))) 0)]
     (q/push-matrix) (q/translate x y) (q/rotate (:ship-angle state))
     (q/no-stroke)
     (q/fill 49 239 215 15)
     (q/ellipse 0 0 88 88)
+    ;; Visual recoil only. Aim, muzzle position and shield stay anchored.
+    (q/translate 0 (* 4 kick kick))
     (q/stroke 102 255 226)
     (q/stroke-weight 1.5)
     (q/fill 10 47 56)
@@ -973,13 +978,37 @@
                                            :equation (str symbol " " (:operand step))) targeted?)
         (q/pop-matrix)))))
 
-(defn effect-points [state {:keys [lane progress kind y-offset]}]
-  (let [enemy [(lane-x state lane) (+ (enemy-y state {:progress progress :lane lane}) (or y-offset 0))]
-        center [(ship-x state) (ship-y state)]
-        angle (aim-angle state {:lane lane :progress progress})
-        muzzle [(+ (first center) (* 24 (Math/sin angle)))
-                (- (second center) (* 24 (Math/cos angle)))]]
-    (if (= kind :hit) [muzzle enemy] [enemy center])))
+(def shield-radius 36)
+
+(defn shield-settings [state]
+  (when (and (= :playing (:mode state)) (not (:menu-visible? state)) (not (:audio-open? state)))
+    (let [x (ship-x state) y (ship-y state)
+          impact (last (filter #(= :ship-hit (:kind %)) (:effects state)))
+          angle (aim-angle state impact)
+          ;; The GPU layer sits above Quil. Fade out before a passing
+          ;; cockpit or any part of a stack can cross the shield.
+          clearance (reduce (fn [gap enemy]
+                              (let [ex (lane-x state (:lane enemy))
+                                    bottom (enemy-y state enemy)
+                                    top (- bottom (* stack-spacing (count (stack-steps enemy))))]
+                                (min gap (max (- (Math/abs (- x ex)) 70)
+                                              (- top y 32) (- y bottom 32)))))
+                            100 (:enemies state))
+          opacity (max 0 (min 1 (/ (- clearance 46) 22)))]
+      (when (pos? opacity)
+        #js [(/ (:flash state) 0.35) (min 1 (:shield-bloom state))
+             x y (:clock state) opacity (Math/sin angle) (- (Math/cos angle))]))))
+
+(defn effect-points [state {:keys [lane kind y-offset] :as effect}]
+  (let [ex (lane-x state lane) ey (+ (enemy-y state effect) (or y-offset 0))
+        x (ship-x state) y (ship-y state)
+        angle (aim-angle state effect)
+        ;; Keep the firing point at the nose. Incoming fire stops at the
+        ;; shield rim, or halfway to the ship for point-blank attacks.
+        player? (= kind :hit)
+        radius (if player? 24 (min shield-radius (* 0.5 (Math/hypot (- ex x) (- ey y)))))
+        endpoint [(+ x (* radius (Math/sin angle))) (- y (* radius (Math/cos angle)))]]
+    (if player? [endpoint [ex ey]] [[ex ey] endpoint])))
 
 (defn gpu-effect [state {:keys [age duration operation kind] :as effect}]
   (let [[[sx sy] [tx ty]] (effect-points state effect)]
@@ -995,17 +1024,28 @@
           nx (/ (- dy) distance) ny (/ dx distance)
           incoming? (= kind :incoming)]
       (when (and (not= kind :ship-hit) (< age duration))
-        (apply q/stroke (if incoming? color [128 255 223])) (q/stroke-weight 2)
-        (if (or (not incoming?) (= operation :subtract))
-          (q/line sx sy (+ sx (* t dx)) (+ sy (* t dy)))
-          (doseq [i (range (case operation :add 3 :multiply 4 :divide 2 1))]
-            (let [at (max 0 (- t (if (= operation :add) (* i 0.04) 0)))
-                  offset (case operation
-                           :multiply (* (- i 1.5) 10 (Math/sin (* t Math/PI)))
-                           :divide (* (if (zero? i) -1 1) 9 (Math/sin (* t 25)) (Math/sin (* t Math/PI))) 0)
-                  x (+ sx (* at dx) (* nx offset)) y (+ sy (* at dy) (* ny offset))]
-              (q/no-stroke) (apply q/fill (conj color 30)) (q/ellipse x y 16 16)
-              (apply q/fill color) (q/ellipse x y 5 5)))))
+        (let [tint (if incoming? color [100 255 218])]
+          (q/no-stroke) (apply q/fill (conj tint (* 180 (Math/exp (* -29 age)))))
+          (q/ellipse sx sy 18 18)
+          (if (or (not incoming?) (= operation :subtract))
+            (let [x (+ sx (* t dx)) y (+ sy (* t dy))]
+              (doseq [[width alpha] [[9 32] [4 95] [1.5 255]]]
+                (apply q/stroke (conj tint alpha)) (q/stroke-weight width)
+                (q/line sx sy x y))
+              (q/no-stroke) (apply q/fill (conj tint 90)) (q/ellipse x y 18 18)
+              (q/fill 235 255 255) (q/ellipse x y 6 6))
+            (doseq [i (range (case operation :add 3 :multiply 4 :divide 2 1))]
+              (let [at (max 0 (- t (if (= operation :add) (* i 0.04) 0)))
+                    offset (case operation
+                             :multiply (* (- i 1.5) 10 (Math/sin (* t Math/PI)))
+                             :divide (* (if (zero? i) -1 1) 9 (Math/sin (* t 25)) (Math/sin (* t Math/PI))) 0)
+                    x (+ sx (* at dx) (* nx offset)) y (+ sy (* at dy) (* ny offset))]
+                (apply q/stroke (conj color 125)) (q/stroke-weight 2)
+                (let [tail (min 18 (* at distance))]
+                  (q/line x y (- x (* ny tail)) (+ y (* nx tail))))
+                (q/no-stroke) (apply q/fill (conj color 55)) (q/ellipse x y 16 16)
+                (apply q/fill color) (q/ellipse x y 6 6)
+                (q/fill 255 255 245) (q/ellipse x y 3 3))))))
       (let [blast-age (if (= kind :ship-hit) age (- age duration))]
         (when (and (not incoming?) (<= 0 blast-age 1.1))
           (let [fade (Math/pow (max 0 (- 1 (/ blast-age 1.1))) 2)
@@ -1019,17 +1059,21 @@
             (doseq [i (range 24)]
               (let [angle (+ (* i 2.39996) (if (= operation :divide) (* blast-age 6) 0))
                     travel (* radius (+ 0.35 (* 0.1 (mod i 7))))
-                    x (+ tx (* travel (Math/cos angle))) y (+ ty (* travel (Math/sin angle)))]
+                    vx (+ (Math/cos angle) (* 0.46 ny)) vy (- (Math/sin angle) (* 0.46 nx))
+                    x (+ tx (* travel vx)) y (+ ty (* travel vy))
+                    streak (+ 3 (* 15 (Math/exp (* -5 blast-age))))]
                 (if (zero? (mod i 3))
                   (do (q/push-matrix) (q/translate x y) (q/rotate (+ angle (* blast-age 5)))
                       (apply q/fill (conj color (* 110 fade)))
                       (outline [[-4 0] [0 -2] [4 0] [0 2]]) (q/no-fill) (q/pop-matrix))
-                  (q/line x y (+ x (* 7 (Math/cos angle))) (+ y (* 7 (Math/sin angle)))))))))))))
+                  (q/line x y (+ x (* streak vx)) (+ y (* streak vy))))))))))))
 
 (defn draw-effects [state]
-  (let [effects (if (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state))) [] (:effects state))]
+  (let [effects (if (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state))) [] (:effects state))
+        shield (shield-settings state)]
     (when-not (gpu/draw (:gpu state) (:width state) (:height state)
-                       (into-array (map #(gpu-effect state %) effects)))
+                       (into-array (map #(gpu-effect state %) effects)) shield)
+      (when (and shield (:context state)) (gpu/drawShield (:context state) shield))
       (draw-effects-canvas (assoc state :effects effects)))))
 
 (defn draw-shield-gain [state]
@@ -1201,7 +1245,7 @@
     (q/text (:message state) (/ (:width state) 2)
             (if (touch-controls? (:width state))
               (- (:height state) (:height (command-layout state)) (:bottom (command-layout state)) 22)
-              (- (ship-y state) 48))))
+              (- (ship-y state) 61))))
   (when (pos? (:wave-timer state))
     (q/text-size 18)
     (q/fill 168 247 222)

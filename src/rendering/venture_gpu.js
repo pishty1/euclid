@@ -1,6 +1,6 @@
 // Transparent combat layer: ship/enemies, text, and gameplay stay in Quil.
 const shader=`
-struct Settings { viewport: vec4f }
+struct Settings { viewport: vec2f, hit: f32, gain: f32, shield: vec4f, impact: vec2f }
 struct Effect { ends: vec4f, info: vec4f }
 @group(0) @binding(0) var<uniform> settings: Settings;
 @group(0) @binding(1) var<storage,read> effects: array<Effect>;
@@ -14,33 +14,119 @@ fn tint(op:f32)->vec3f {
  if(op<0.5){return vec3f(1.,0.7,0.3);} if(op<1.5){return vec3f(1.,0.35,0.5);}
  if(op<2.5){return vec3f(0.72,0.5,1.);} return vec3f(0.3,0.77,1.);
 }
-@vertex fn boltVertex(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->Vertex {
- let e=effects[instance]; let delta=e.ends.zw-e.ends.xy; let distance=max(1.,length(delta));
- let direction=delta/distance; let normal=vec2f(-direction.y,direction.x); let c=corner(i);
- var v:Vertex; v.uv=vec2f((c.x+1.)*0.5*distance,c.y*20.);
- v.position=clip(e.ends.xy+direction*v.uv.x+normal*v.uv.y); v.info=e.info;v.extra=vec2f(distance,0.); return v;
+// A small patch around the player, in game pixels. The shield is a
+// rippling tube with beads that merge into it as they orbit.
+@vertex fn shieldVertex(@builtin(vertex_index) i:u32)->Vertex {
+ let s=settings.shield;
+ var v:Vertex;
+ v.uv=corner(i)*56.;
+ v.position=clip(s.xy+v.uv);
+ v.info=vec4f(s.zw,settings.hit,settings.gain);
+ v.extra=settings.impact.xy;
+ return v;
 }
+fn bead(d:f32, p:vec2f, angle:f32, orbit:f32, size:f32)->f32 {
+ let drop=length(p-orbit*vec2f(cos(angle),sin(angle)))-size;
+ let bridge=max(0.,4.-abs(d-drop));
+ return min(d,drop)-bridge*bridge/16.;
+}
+// Reflect a dark horizon, soft sky and strip lights in the curved surface.
+fn silver(p:vec2f,t:f32,slope:vec2f,depth:f32,width:f32,gain:f32,hit:f32)->vec3f {
+ let edge=clamp(1.+depth/width,0.,1.);
+ let normal=normalize(vec3f(slope*edge+0.09*sin(p.yx*0.42+t),sqrt(max(0.02,1.-edge*edge))));
+ let ray=reflect(vec3f(0.,0.,-1.),normal);
+ let h=ray.y+0.24*ray.x+0.12*sin(ray.x*5.+t);
+ var metal=mix(vec3f(0.31,0.47,0.62),vec3f(0.97,1.,1.),smoothstep(-1.,-0.14,h));
+ metal=mix(metal,vec3f(0.035,0.08,0.15),smoothstep(-0.14,0.015,h));
+ metal+=vec3f(0.45,0.84,0.87)*smoothstep(0.1,0.95,h);
+ metal+=0.75*(1.-smoothstep(0.04,0.16,abs(ray.x+0.45*ray.z)));
+ metal+=vec3f(0.52,1.,0.9)*(0.35*edge*edge+gain*0.45);
+ metal=mix(metal,vec3f(1.,0.45,0.29),hit*0.68);
+ return metal;
+}
+@fragment fn mercury(v:Vertex)->@location(0) vec4f {
+ let p=v.uv;
+ let r=max(length(p),0.01);
+ let a=atan2(p.y,p.x);
+ let t=v.info.x;
+ let hit=v.info.z;
+ let gain=v.info.w;
+ let wave=sin(3.*a-2.3*t)+0.65*sin(5.*a+1.6*t);
+ let ripple=hit*cos(8.*dot(p/r,v.extra)-22.*(1.-hit));
+ let radius=36.+1.4*wave+3.2*ripple+2.*gain;
+ let width=3.5+1.25*sin(2.*a+t)+0.65*wave+gain;
+ var d=abs(r-radius)-width;
+ d=bead(d,p,0.86*t,43.+4.*sin(t*2.2),3.8);
+ d=bead(d,p,0.86*t-0.22,44.+4.*sin(t*2.2-0.7),1.8);
+ d=bead(d,p,3.4-0.67*t,43.+4.*cos(t*1.7),2.9);
+ // Derivatives follow both the waves and the liquid joins.
+ let slope=vec2f(dpdx(d),dpdy(d));
+ // Average across the tube to soften subpixel reflection bands.
+ let metal=(silver(p,t,slope,d-0.32,width,gain,hit)
+           +silver(p,t,slope,d,width,gain,hit)
+           +silver(p,t,slope,d+0.32,width,gain,hit))/3.;
+ let cover=1.-smoothstep(-0.65,0.65,d);
+ let glow=0.24*exp(-0.24*abs(d));
+ return vec4f(mix(vec3f(0.2,0.95,0.86),metal,cover),max(cover,glow)*v.info.y);
+}
+@vertex fn boltVertex(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->Vertex {
+ let e=effects[instance];
+ let delta=e.ends.zw-e.ends.xy;
+ let distance=max(1.,length(delta));
+ let direction=delta/distance;
+ let c=corner(i);
+ var v:Vertex;
+ // Extend beyond the endpoints for the muzzle flash and rounded tip.
+ v.uv=vec2f((c.x+1.)*0.5*(distance+32.)-16.,c.y*26.);
+ v.position=clip(e.ends.xy+direction*v.uv.x+vec2f(-direction.y,direction.x)*v.uv.y);
+ v.info=e.info;
+ v.extra=vec2f(distance,0.);
+ if(e.info.w>1.5 || e.info.x>=e.info.y+0.09){v.position=vec4f(3.,3.,0.,1.);}
+ return v;
+}
+fn gaussian(x:f32)->f32 {return exp(-x*x);}
 @fragment fn boltLight(v:Vertex)->@location(0) vec4f {
- let age=v.info.x; let duration=v.info.y; let op=v.info.z; let kind=v.info.w;
- if(kind>1.5 || age>=duration){return vec4f(0.);}
- let t=clamp(age/duration,0.,1.); let front=t*v.extra.x; var light=0.;var color=tint(op);
- if(kind<0.5){
-   color=vec3f(0.5,1.,0.87);light=exp(-v.uv.y*v.uv.y*0.5)*step(v.uv.x,front)*0.75
-     + exp(-pow((v.uv.x-front)/7.,2.)-v.uv.y*v.uv.y*0.1);
- } else if(op<0.5){
-   for(var j=0u;j<3u;j=j+1u){let p=front-f32(j)*18.;light+=exp(-pow((v.uv.x-p)/5.,2.)-v.uv.y*v.uv.y*0.12);}
- } else if(op<1.5){
-   light=exp(-v.uv.y*v.uv.y*1.2)*step(v.uv.x,front)*0.9
-     +exp(-pow((v.uv.x-front)/12.,2.)-v.uv.y*v.uv.y*0.1);
- } else if(op<2.5){
-   for(var j=0u;j<4u;j=j+1u){let spread=(f32(j)-1.5)*10.*sin(t*3.14159);
-     light+=exp(-pow((v.uv.x-front)/7.,2.)-pow((v.uv.y-spread)/2.5,2.));}
- } else {
-   let offset=sin(t*25.)*9.*sin(t*3.14159);
-   light=exp(-pow((v.uv.x-front)/8.,2.)-pow((v.uv.y-offset)/2.5,2.))
-     +exp(-pow((v.uv.x-front)/8.,2.)-pow((v.uv.y+offset)/2.5,2.));
+ let age=v.info.x;
+ let duration=v.info.y;
+ let op=v.info.z;
+ let player=v.info.w<0.5;
+ let rail=player || (op>0.5 && op<1.5);
+ let distance=v.extra.x;
+ let front=min(1.,age/duration)*distance;
+ let x=v.uv.x;
+ let y=v.uv.y;
+ let behind=front-x;
+ let color=select(tint(op),vec3f(0.24,1.,0.84),player);
+ var core=0.;
+ var bloom=0.;
+ if(rail){
+   let burn=exp(-max(0.,age-duration)*38.);
+   let beam=step(0.,x)*step(0.,behind)*burn;
+   let pulse=gaussian(behind/12.)*burn;
+   core=beam*gaussian(y/1.1)*(0.45+0.55*exp(-max(0.,behind)/130.))+pulse*gaussian(y/3.);
+   bloom=beam*gaussian(y/5.)*0.35+pulse*gaussian(y/8.)*0.72;
+ }else{
+   // Sample the trajectory at each point along the wake so it bends
+   // around the helix and converges with the spread at impact.
+   let u=clamp(x/distance,0.,1.);
+   let count=select(select(3u,4u,op>1.5),2u,op>2.5);
+   for(var j=0u;j<count;j++){
+     var lag=behind;
+     var offset=0.;
+     if(op<0.5){lag-=f32(j)*18.;}
+     else if(op<2.5){offset=(f32(j)-1.5)*10.*sin(u*3.14159);}
+     else{offset=(2.*f32(j)-1.)*9.*sin(u*25.)*sin(u*3.14159);}
+     let dy=y-offset;
+     let head=gaussian(lag/6.);
+     let wake=step(0.,lag)*exp(-max(0.,lag)/14.);
+     core+=(head*gaussian(dy/2.2)+0.5*wake*gaussian(dy))*step(0.,x);
+     bloom+=(head+0.5*wake)*gaussian(dy/5.)*0.6*step(0.,x);
+   }
  }
- let halo=light*0.35; return vec4f(mix(color,vec3f(1.),min(0.6,light*0.3)),min(1.,light+halo));
+ let flare=exp(-age*29.);
+ core+=flare*gaussian(x/2.)*gaussian(y/10.);
+ bloom+=flare*exp(-dot(v.uv,v.uv)/90.);
+ return vec4f(mix(color,vec3f(1.),min(0.95,core)),min(1.,core+bloom));
 }
 @vertex fn blastVertex(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32)->Vertex {
  let e=effects[instance/64u];let seed=instance%64u;
@@ -51,8 +137,18 @@ fn tint(op:f32)->vec3f {
  if(op>0.5 && op<1.5){offset.x*=1.6;offset.y*=0.3;}
  if(op>1.5 && op<2.5){offset*=0.6+0.4*abs(sin(angle*2.+age*7.));}
  if(op>2.5){let a=angle+age*6.;offset=vec2f(cos(a),sin(a))*length(offset);}
+ // Carry some momentum through the target, then slow the debris.
+ let delta=e.ends.zw-e.ends.xy;
+ let forward=delta/max(1.,length(delta));
+ offset+=forward*travel*0.46;
+
  var radius=2.+f32(seed%5u)*0.8; if(seed<2u){offset=vec2f(0.);radius=90.;}
- var v:Vertex;v.uv=corner(i);v.position=clip(e.ends.zw+offset+v.uv*radius);
+ var v:Vertex;v.uv=corner(i);
+ if(seed>=2u && seed%3u!=0u){
+   let axis=offset/max(1.,length(offset));
+   let streak=1.+3.*exp(-max(0.,age)*5.);
+   v.position=clip(e.ends.zw+offset+radius*(v.uv.x*axis*streak+v.uv.y*vec2f(-axis.y,axis.x)));
+ }else{v.position=clip(e.ends.zw+offset+v.uv*radius);}
  v.info=vec4f(age,op,f32(seed),select(0.,1.,visible));v.extra=vec2f(radius,0.);
  if(!visible){v.position=vec4f(3.,3.,0.,1.);}return v;
 }
@@ -61,22 +157,22 @@ fn tint(op:f32)->vec3f {
  let seed=v.info.z;var color=tint(v.info.y);
  if(seed<0.5){
    let flash=exp(-d*d*45.)*exp(-age*18.)*1.8;
-   let ring=exp(-pow((d-(0.1+age*0.75))*85.,2.));
+   let ring=gaussian((d-(0.08+0.89*(1.-exp(-age*4.))))*55.);
    light=(ring*0.65+flash+exp(-d*d*12.)*exp(-age*7.)*0.3)*fade;
    color=mix(color,vec3f(1.,0.98,0.9),clamp(flash,0.,1.));
  }else if(seed<1.5){
-   let ring=exp(-pow((d-(0.07+age*0.46))*100.,2.));
+   let ring=gaussian((d-(0.06+0.62*(1.-exp(-age*3.))))*82.);
    let ripples=0.65+0.35*sin(atan2(v.uv.y,v.uv.x)*8.+age*12.);
    light=ring*ripples*0.45*fade;
  }else{
-   let spin=seed*0.7+age*(2.+f32(u32(seed)%5u));let c=cos(spin);let s=sin(spin);
-   let p=vec2f(c*v.uv.x-s*v.uv.y,s*v.uv.x+c*v.uv.y);
    if(u32(seed)%3u==0u){
+     let spin=seed*0.7+age*(2.+f32(u32(seed)%5u));let c=cos(spin);let s=sin(spin);
+     let p=vec2f(c*v.uv.x-s*v.uv.y,s*v.uv.x+c*v.uv.y);
      let edge=abs(p.x)*0.7+abs(p.y)*1.5;
      light=(1.-smoothstep(0.5,0.85,edge))*fade;
      color=mix(color,vec3f(0.13,0.2,0.26),0.45);
    }else{
-     light=(exp(-p.y*p.y*45.-p.x*p.x*3.)+exp(-d*d*12.)*0.3)*fade;
+     light=(exp(-v.uv.y*v.uv.y*28.-v.uv.x*v.uv.x*3.)+exp(-d*d*12.)*0.3)*fade;
      color=mix(color,vec3f(1.,0.96,0.85),0.45);
    }
  }
@@ -107,24 +203,61 @@ function create(host,overlay){
    const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
    const blend={color:{srcFactor:'src-alpha',dstFactor:'one',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};
    const pipeline=(vertex,fragment)=>device.createRenderPipelineAsync({layout:pipelineLayout,vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format,blend}]},primitive:{topology:'triangle-list'}});
-   [r.bolts,r.blasts]=await Promise.all([pipeline('boltVertex','boltLight'),pipeline('blastVertex','blastLight')]);if(r.stopped)return;
-   r.settings=new Float32Array(4);r.effects=new Float32Array(256*8);
-   r.uniform=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+   [r.shield,r.bolts,r.blasts]=await Promise.all([
+     pipeline('shieldVertex','mercury'),pipeline('boltVertex','boltLight'),pipeline('blastVertex','blastLight')
+   ]);
+   if(r.stopped)return;
+   r.settings=new Float32Array(12);r.effects=new Float32Array(256*8);
+   r.uniform=device.createBuffer({size:r.settings.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
    r.storage=device.createBuffer({size:r.effects.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
    r.group=device.createBindGroup({layout,entries:[{binding:0,resource:{buffer:r.uniform}},{binding:1,resource:{buffer:r.storage}}]});r.ready=true;r.label='WebGPU';
  }catch(_){dispose(r);}})();return r;
 }
-function draw(r,width,height,effects){
+function draw(r,width,height,effects,shield){
  if(!r || !r.ready || r.stopped)return false;
  try{
    if(!r.canvas.isConnected){dispose(r);return false;}if(r.canvas.width!==width || r.canvas.height!==height){r.canvas.width=width;r.canvas.height=height;}
-   const count=Math.min(256,effects.length);r.settings.set([width,height,0,0]);
+   const count=Math.min(256,effects.length);r.settings.set([width,height]);
+   // Shield data starts after the viewport in the padded Settings uniform.
+   if(shield)r.settings.set(shield,2);
    for(let i=0;i<count;i++)r.effects.set(effects[i],i*8);
    const device=r.device;device.queue.writeBuffer(r.uniform,0,r.settings);if(count)device.queue.writeBuffer(r.storage,0,r.effects,0,count*8);
    const encoder=device.createCommandEncoder();const pass=encoder.beginRenderPass({colorAttachments:[{view:r.context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
-   if(count){pass.setBindGroup(0,r.group);pass.setPipeline(r.bolts);pass.draw(6,count);pass.setPipeline(r.blasts);pass.draw(6,count*64);}
+   pass.setBindGroup(0,r.group);
+   if(shield){pass.setPipeline(r.shield);pass.draw(6);}
+   if(count){pass.setPipeline(r.bolts);pass.draw(6,count);pass.setPipeline(r.blasts);pass.draw(6,count*64);}
    pass.end();device.queue.submit([encoder.finish()]);r.canvas.style.display='block';return true;
  }catch(_){dispose(r);return false;}
 }
+// Keep the same game-time ripples on the Canvas path, with a gradient
+// standing in for per-pixel reflections.
+function drawShield(ctx, [hit,gain,x,y,time,opacity,ix,iy]){
+ ctx.save();
+ ctx.translate(x,y);
+ ctx.globalAlpha=opacity;
+ const silver=ctx.createLinearGradient(-18,-38,18,38);
+ silver.addColorStop(0,'#819db5');
+ silver.addColorStop(0.33,'#f3ffff');
+ silver.addColorStop(0.42,'#26415b');
+ silver.addColorStop(0.66,hit>0.25?'#ff9966':'#9bc6d6');
+ silver.addColorStop(0.78,'#ffffff');
+ silver.addColorStop(1,'#427687');
+ ctx.beginPath();
+ for(let i=0;i<96;i++){
+   const a=i*Math.PI/48, dx=Math.cos(a), dy=Math.sin(a);
+   const wave=Math.sin(3*a-2.3*time)+0.65*Math.sin(5*a+1.6*time);
+   const ripple=hit*Math.cos(8*(dx*ix+dy*iy)-22*(1-hit));
+   const radius=36+1.4*wave+3.2*ripple+2*gain;
+   ctx.lineTo(dx*radius,dy*radius);
+ }
+ ctx.closePath();
+ ctx.strokeStyle='#59fce447';ctx.lineWidth=10+2*gain;ctx.stroke();
+ ctx.strokeStyle=silver;ctx.lineWidth=6+2*gain;ctx.stroke();
+ ctx.strokeStyle='#f4ffff99';ctx.lineWidth=1;ctx.stroke();
+ ctx.fillStyle=silver;
+ const angle=0.86*time, orbit=43+4*Math.sin(time*2.2);
+ ctx.beginPath();ctx.arc(Math.cos(angle)*orbit,Math.sin(angle)*orbit,3.8,0,2*Math.PI);ctx.fill();
+ ctx.restore();
+}
 function status(r){return r && !r.stopped?r.label:'Canvas';}
-module.exports={create,draw,status,dispose};
+module.exports={create,draw,drawShield,status,dispose};
