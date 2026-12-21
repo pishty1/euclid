@@ -1,5 +1,6 @@
 const {drop}=require('./venture_armour.js');
-const {neck}=require('./venture_drops.js');
+const {absorb}=require('./venture_fusion.js');
+const {neck,spray,inset,tint}=require('./venture_drops.js');
 
 // Partition the struck silhouette into parcels of liquid. Coverage gives
 // each parcel its mass and the shared edges distribute the incoming impulse.
@@ -61,7 +62,6 @@ function fracture({width, height, data}, seed, dx, dy, drift, power) {
     p.drag=drag(p.radius);
     p.strain=0;
     p.rate=0;
-    p.life=0.67+random()*0.55;
     p.vx=ux*100*power; p.vy=drift+uy*100*power;
   }
 
@@ -143,8 +143,8 @@ function merge(a,b) {
   a.drag=drag(a.radius);
   a.angle=Math.atan2(dy,dx);
   a.strain=0.5; a.rate=-2;
-  a.life=Math.max(a.life,b.life);
-  b.life=0;
+  if(b.mass>mass/2)a.colour=b.colour;
+  b.removed=true;
 }
 
 // Harder impacts rebound and excite a damped surface oscillation.
@@ -180,38 +180,88 @@ function collide(a,b,age) {
   b.vx+=jx/b.mass; b.vy+=jy/b.mass; b.spin-=friction*rb/b.inertia;
 }
 
+// One field per game. Impact groups retain references just long enough
+// to draw the liquid bridges, never the enemy or its equation.
+function field() {
+  return {bodies:[],bridges:[],tick:0,time:0};
+}
+
+function spill(world,wreck,sx,sy,tx,ty,power,op,colour,delay,load=0) {
+  const born=world.time+delay;
+  const heading=Math.atan2(ty-sy,tx-sx);
+  const offset=wreck?inset(tx-sx,ty-sy):0;
+  const x=tx-offset*Math.cos(heading), y=ty-offset*Math.sin(heading);
+  const group={born,x,y,parcels:wreck?.bodies||[],jets:[]};
+  for(const p of group.parcels) {
+    p.x+=tx;p.y+=ty;p.colour=colour;p.born=born;
+    world.bodies.push(p);
+  }
+  const ink=tint(!!wreck,op,power);
+  for(let i=0;i<20;i++) {
+    const jet=spray(i,tx*0.3+ty,power);
+    // Return all collected area to the spray at impact.
+    const radius=Math.sqrt(jet.radius**2+load/20);
+    const {speed,angle}=jet;
+    const direction=heading+angle, mass=Math.PI*(radius/0.84)**2;
+    const p={x,y,radius,mass,inertia:mass*radius*radius/2,angle:direction,
+      vx:speed*Math.cos(direction),vy:speed*Math.sin(direction),spin:0,
+      drag:drag(radius),strain:1.55,rate:-24,colour:ink,born,jet:true};
+    if(i<7)group.jets.push(p);
+    world.bodies.push(p);
+  }
+  world.bridges.push(group);
+}
+
+// Sweep along x so distant explosions don't test every pair of drops.
+// The fine jets need time to separate from their common point of origin.
+function contacts(bodies,t) {
+  let reach=0;
+  for(const p of bodies)reach=Math.max(reach,p.radius);
+  bodies.sort((a,b)=>a.x-b.x);
+  for(let i=0;i<bodies.length;i++) {
+    const a=bodies[i], age=t-(a.born||0);
+    if(a.removed || age<(a.jet?0.12:0))continue;
+    for(let j=i-1;j>=0;j--) {
+      const b=bodies[j];
+      if(a.x-b.x>reach+a.radius)break;
+      const other=t-(b.born||0);
+      if(b.removed || other<(b.jet?0.12:0) || Math.abs(a.y-b.y)>a.radius+b.radius)continue;
+      collide(a,b,Math.min(age,other));
+      reach=Math.max(reach,a.radius);
+    }
+  }
+}
+
 // Advance to game time, preserving the unused fraction of a step. The
 // player shield is a fixed circular collider and cannot take debris damage.
 const hz=120, angularDamping=Math.exp(-0.85/hz);
-function advance(wreck, age, shieldX, shieldY, shieldRadius, capture) {
-  const target=Math.floor(age*hz);
-  while (wreck.tick<target) {
-    wreck.tick++;
-    const bodies=wreck.bodies;
-    for (let i=0; i<bodies.length; i++) {
-      const p=bodies[i];
-      if (wreck.tick>=p.life*hz) continue;
-      for (let j=0; j<i; j++) {
-        if (wreck.tick>=bodies[j].life*hz) continue;
-        collide(p,bodies[j],wreck.tick/hz);
-      }
-    }
-    for (const p of bodies) {
-      if (wreck.tick>=p.life*hz) continue;
+function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,height=Infinity) {
+  world.time=time;
+  const target=Math.floor(time*hz), bodies=world.bodies;
+  while(world.tick<target) {
+    const t=++world.tick/hz;
+    contacts(bodies,t);
+    for(const p of bodies) {
+      if(p.removed || t<p.born)continue;
       // The dominant surface mode rings faster in smaller droplets.
       const frequency=Math.min(80,44*(5/p.radius)**1.5);
       p.rate=(p.rate||0)-(frequency**2*(p.strain||0)+15*(p.rate||0))/hz;
       p.strain=(p.strain||0)+p.rate/hz;
       const x=p.x, y=p.y;
-      p.x+=p.vx/hz; p.y+=p.vy/hz; p.angle+=p.spin/hz;
-      p.vx*=p.drag; p.vy*=p.drag; p.spin*=angularDamping;
-      if(capture) {
-        const t=wreck.tick/hz;
-        const r=p.radius*Math.sqrt(Math.min(1,(p.life-t)/0.34));
-        if(capture(x,y,p.x,p.y,r,age-t,1/hz)) {
-          p.life=0;
-          continue;
-        }
+      const age=t-(p.born||0), step=Math.min(1/hz,age);
+      p.x+=p.vx*step; p.y+=p.vy*step; p.angle+=p.spin*step;
+      // After the impulse subsides, entrain loose beads in the scrolling
+      // star field. Larger drops keep more inertia and drift at a different
+      // speed, so subsequent splashes and pursuing ships can catch them.
+      const flow=Math.min(1,Math.max(0,age-0.35));
+      p.vx*=p.drag;
+      p.vy=p.vy*p.drag+flow*(1-p.drag)*(20+Math.min(20,p.radius*2));
+      p.spin*=angularDamping;
+      const extent=p.radius*Math.max(1+p.strain,1/Math.max(0.56,1+p.strain));
+      if((Number.isFinite(width) && (p.x+extent<0 || p.y+extent<0 || p.x-extent>width || p.y-extent>height)) ||
+         (targets?.length && absorb(targets,x,y,p.x,p.y,p.radius,time-t,step,p.colour))) {
+        p.removed=true;
+        continue;
       }
       const dx=p.x-shieldX, dy=p.y-shieldY, dist=Math.hypot(dx,dy);
       const overlap=shieldRadius+p.radius-dist;
@@ -227,39 +277,49 @@ function advance(wreck, age, shieldX, shieldY, shieldRadius, capture) {
       p.vx+=nx*bounce-ny*friction; p.vy+=ny*bounce+nx*friction;
       p.spin-=friction*p.mass*p.radius/p.inertia;
     }
+    let n=0;
+    for(const p of bodies)if(!p.removed)bodies[n++]=p;
+    bodies.length=n;
   }
-  return wreck;
+  if(world.bridges?.length)world.bridges=world.bridges.filter(g=>time-g.born<0.19);
+  return world;
+}
+
+function resize(world,scaleX,scaleY) {
+  for(const p of world.bodies) {p.x*=scaleX;p.y*=scaleY;}
+  for(const g of world.bridges) {g.x*=scaleX;g.y*=scaleY;}
 }
 
 // Brief bridges between neighbouring parcels stretch and pinch off.
 // Reciprocal axis scaling keeps each oscillating drop's area constant.
-function draw(ctx,renderer,wreck,x,y,age,colour) {
-  ctx.save();
-  ctx.translate(x,y);
-  const bodies=wreck.bodies;
-  if(age<0.19) {
+function draw(ctx,renderer,world) {
+  for(const group of world.bridges) {
+    const age=world.time-group.born, bodies=group.parcels;
+    if(age<0.105)for(const p of group.jets) {
+      if(!p.removed)neck(ctx,group.x,group.y,p.x,p.y,4.8*(1-age/0.105),p.colour);
+    }
     for(let i=0;i<bodies.length;i++) {
       const a=bodies[i];
-      if(a.life<=age)continue;
+      if(a.removed)continue;
       let nearest=null, gap=17;
       for(let j=0;j<i;j++) {
         const b=bodies[j];
-        if(b.life<=age)continue;
+        if(b.removed)continue;
         const d=Math.hypot(b.x-a.x,b.y-a.y)-a.radius-b.radius;
         if(d<gap) {nearest=b;gap=d;}
       }
       if(nearest)neck(ctx,a.x,a.y,nearest.x,nearest.y,
-        1.22*Math.min(a.radius,nearest.radius)*(1-age/0.19)*(1-gap/17),colour);
+        1.22*Math.min(a.radius,nearest.radius)*(1-age/0.19)*(1-gap/17),a.colour);
     }
   }
-  for(const p of bodies) {
-    if(age>=p.life)continue;
-    const fade=Math.min(1,(p.life-age)/0.34);
-    ctx.globalAlpha=fade;
-    drop(ctx,renderer,p.x,p.y,p.angle,p.radius*Math.sqrt(fade),
-      Math.max(0.56,Math.min(2.4,1+p.strain)),colour);
+  for(const p of world.bodies) {
+    if(p.removed)continue;
+    drop(ctx,renderer,p.x,p.y,p.angle,p.radius,
+      Math.max(0.56,Math.min(2.4,1+p.strain)),p.colour);
   }
-  ctx.restore();
 }
 
-module.exports={fracture,create,advance,draw};
+function active(world) {return world.bodies.length>0;}
+function step(world,dt,...args) {advance(world,world.time+dt,...args);}
+
+module.exports={fracture,create,field,spill,active,advance,step,resize,draw};

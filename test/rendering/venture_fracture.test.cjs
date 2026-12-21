@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {fracture, advance} = require('../../src/rendering/venture_fracture.js');
+const {fracture, advance, field, spill, resize} = require('../../src/rendering/venture_fracture.js');
 
 function hull() {
   const width=128, height=64, data=new Uint8ClampedArray(width*height*4);
@@ -85,21 +85,61 @@ test('Nova produces more shards than a normal hit, with stable finite trajectori
 });
 
 test('slow droplets coalesce, conserving mass, area and momentum before drag',()=>{
-  const base={y:0,angle:0,spin:0,life:1,drag:1,vx:0,vy:0,inertia:80};
+  const base={y:0,angle:0,spin:0,drag:1,vx:0,vy:0,inertia:80};
   const a={...base,x:-2,radius:3,mass:9,vx:16};
   const b={...base,x:2,radius:4,mass:16,vx:-9};
   advance({tick:12,bodies:[a,b]},13/120,0,200,36);
-  assert.equal(a.life,0);
+  assert.equal(a.removed,true);
   close(b.mass,25);close(b.radius,5);close(b.vx,0);
   close(b.x,14/25);
   assert.ok(b.strain>0);
 });
 
 test('a stretched bead overshoots, then rounds up under surface tension',()=>{
-  const p={x:0,y:0,radius:5,angle:0,spin:0,life:1,drag:1,vx:0,vy:0,strain:0.8,rate:0};
+  const p={x:0,y:0,radius:5,angle:0,spin:0,drag:1,vx:0,vy:0,strain:0.8,rate:0};
   const wreck={tick:0,bodies:[p]};
   advance(wreck,0.075,0,200,36);
   assert.ok(p.strain<0);
   advance(wreck,0.75,0,200,36);
   assert.ok(Math.abs(p.strain)<0.01);
+});
+
+test('hull and fine spray stay in play across waves until entirely outside the viewport',()=>{
+  const world=field();
+  spill(world,fracture(hull(),3,0,-1,42,1),400,730,400,330,1,0,'#fff',0);
+  const area=()=>world.bodies.reduce((s,p)=>s+p.radius**2,0);
+  const original=area();
+  advance(world,6,800,800,16,[],800,800);
+  assert.ok(world.bodies.some(p=>p.jet));
+  assert.ok(world.bodies.some(p=>!p.jet));
+  close(area(),original);
+  assert.equal(world.bridges.length,0);
+  const before=structuredClone(world);
+  advance(world,6,800,800,16,[],800,800);
+  assert.deepEqual(world,before);
+  resize(world,0.5,2);
+  close(world.bodies[0].x,before.bodies[0].x/2);
+  close(world.bodies[0].y,before.bodies[0].y*2);
+  advance(world,80,800,800,16,[],400,1600);
+  assert.equal(world.bodies.length,0);
+});
+
+test('partial edge crossings are retained and full exits release the bead',()=>{
+  const world=field();
+  const bead={x:101,y:50,vx:120,vy:0,radius:5,drag:1,angle:0,spin:0};
+  world.bodies.push(bead);
+  advance(world,1/120,0,0,16,[],100,100);
+  assert.equal(world.bodies.length,1);
+  advance(world,6/120,0,0,16,[],100,100);
+  assert.equal(world.bodies.length,0);
+});
+
+test('mercury from different blasts can coalesce after the bridges have cleared',()=>{
+  const world=field();
+  const parcel={x:0,y:0,radius:3,mass:9,inertia:80,drag:1,angle:0,spin:0,vx:0,vy:0};
+  world.bodies.push({...parcel,born:0},{...parcel,born:1.8,x:4});
+  world.tick=240;
+  advance(world,241/120,0,200,36);
+  assert.equal(world.bodies.length,1);
+  close(world.bodies[0].mass,18);
 });

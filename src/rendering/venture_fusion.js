@@ -1,7 +1,6 @@
 // Each level of a formation owns its liquid. Joins use local coordinates
 // so the captured bead stays attached as the recipient moves or resizes.
 const armour=require('./venture_armour.js');
-const {spray,inset}=require('./venture_drops.js');
 const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
 const smooth=t=>t*t*(3-2*t);
 function rgb(colour) {
@@ -195,27 +194,4 @@ function draw(ctx,renderer,metal,kind,colour,width,time,id) {
   ctx.restore();
 }
 
-// Hull parcels integrate in local coordinates at 120 Hz. The fine spray
-// is analytic, so sweep each of those paths once per game update.
-function collector(targets,wreck,sx,sy,tx,ty,power,age,dt,colour) {
-  if(!targets?.length)return;
-  if(age<0.55) {
-    const angle=Math.atan2(ty-sy,tx-sx), c=Math.cos(angle), s=Math.sin(angle);
-    const offset=inset(tx-sx,ty-sy);
-    const step=Math.min(age,dt), seed=tx*0.3+ty;
-    const x=p=>tx+c*(p.x-offset)-s*p.y;
-    const y=p=>ty+s*(p.x-offset)+c*p.y;
-    for(let i=0;i<20;i++) {
-      if(wreck.absorbed & (1<<i))continue;
-      const next=spray(i,seed,power,age);
-      if(!next)continue;
-      const old=spray(i,seed,power,age-step);
-      if(absorb(targets,x(old),y(old),x(next),y(next),next.radius,0,step,colour))
-        wreck.absorbed|=1<<i;
-    }
-  }
-  return (x0,y0,x1,y1,r,lag,step)=>
-    absorb(targets,x0+tx,y0+ty,x1+tx,y1+ty,r,lag,step,colour);
-}
-
-module.exports={surface,target,absorb,draw,collector,profile,followEdge};
+module.exports={surface,target,absorb,draw,profile,followEdge};

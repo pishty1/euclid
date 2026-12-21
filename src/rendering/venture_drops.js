@@ -30,15 +30,57 @@ function neck(ctx,x,y,tx,ty,r,colour) {
   ctx.fill();ctx.restore();
 }
 
-function flight(ctx,renderer,heading,op,player,power,length,u,colour) {
+// Load is the collected area divided by pi. Round out a loaded shot
+// and limit its visible radius to twice the original for legibility.
+function size(power,load) {
+  const base=8.1*power;
+  return base*(1+load/(2*base*base+load));
+}
+
+function elongation(length,u) {
+  return 0.79+Math.min(1,(1-u)*7)*(0.63+0.15*Math.sin(20*u)+Math.min(0.36,length/1400));
+}
+
+// Sweep the shot in its local frame, including the motion of loose beads.
+// Subdivide curved paths so a slow frame can't cut across an Arc or Nova.
+function collect(world,sx,sy,tx,ty,power,age,duration,dt,load) {
+  const dx=tx-sx, dy=ty-sy, heading=Math.atan2(dy,dx);
+  const c=Math.cos(heading), s=Math.sin(heading), length=Math.hypot(dx,dy)-inset(dx,dy);
+  const end=Math.min(dt,duration-age);
+  const at=t=>path(0,true,power,0,length,(age+t)/duration);
+  let a=at(0);
+  for(let t=0;t<end;) {
+    const next=Math.min(end,t+1/120), b=at(next);
+    const stretch=elongation(length,(age+(t+next)/2)/duration);
+    const angle=Math.atan2(b.y-a.y,b.x-a.x), u=Math.cos(angle), v=Math.sin(angle);
+    for(const p of world.bodies) {
+      if(p.removed)continue;
+      const x=p.x+p.vx*t-sx, y=p.y+p.vy*t-sy;
+      const lx=c*x+s*y-a.x, ly=c*y-s*x-a.y;
+      const vx=(p.vx*c+p.vy*s)*(next-t)-(b.x-a.x);
+      const vy=(p.vy*c-p.vx*s)*(next-t)-(b.y-a.y);
+      const r=size(power,load), along=r*stretch+p.radius, across=r/stretch+p.radius;
+      const ax=(u*lx+v*ly)/along, ay=(u*ly-v*lx)/across;
+      const bx=(u*vx+v*vy)/along, by=(u*vy-v*vx)/across;
+      const closest=Math.min(1,Math.max(0,-(ax*bx+ay*by)/(bx*bx+by*by||1)));
+      if((ax+closest*bx)**2+(ay+closest*by)**2>1)continue;
+      p.removed=true;
+      load+=p.radius*p.radius;
+    }
+    a=b;t=next;
+  }
+  return load;
+}
+
+function flight(ctx,renderer,heading,op,player,power,length,u,colour,load) {
   const count=player?1:[3,1,4,2][op];
-  const radius=player?8.1*power:op===1?7.4:5.6;
+  const radius=player?size(power,load):op===1?7.4:5.6;
   const pinch=Math.min(1,(1-u)*7);
   for(let i=0;i<count;i++) {
     const at=t=>path(op,player,power,i,length,t);
     const head=at(u), prev=at(u-0.002);
     const angle=Math.atan2(head.y-prev.y,head.x-prev.x);
-    const stretch=0.79+pinch*(0.63+0.15*Math.sin(20*u)+Math.min(0.36,length/1400));
+    const stretch=elongation(length,u);
     const trail=player?6:3;
     for(let j=trail;j>0;j--) {
       const gap=radius*(1.2+j*0.95+0.065*j*j)*pinch;
@@ -53,17 +95,12 @@ function flight(ctx,renderer,heading,op,player,power,length,u,colour) {
   }
 }
 
-// The simulation and paint pass sample exactly the same secondary spray.
-function spray(i,seed,power,age) {
+// Keep the impact sheet with the shot. The individual beads enter the
+// same simulation as the broken hull, including spray reflected by the ship.
+function spray(i,seed,power) {
   const a=Math.sin(i*2.39996+seed), b=Math.sin(i*5.47+seed);
-  const life=0.36+0.18*b;
-  if(age>=life)return;
-  const speed=(230+136*b)*power;
-  const angle=(i%2?1:-1)*(1.52+0.75*(1+a));
-  const travel=speed*(1-Math.exp(-age*3.3))/3.3;
-  const x=Math.cos(angle)*travel, y=Math.sin(angle)*travel;
-  const radius=(2.2+1.12*Math.cos(i*4.19+seed))*Math.min(1,(life-age)*9);
-  return {x,y,angle,radius};
+  return {speed:(230+136*b)*power,angle:(i%2?1:-1)*(1.52+0.75*(1+a)),
+          radius:2.2+1.12*Math.cos(i*4.19+seed)};
 }
 
 function inset(dx,dy) {
@@ -71,37 +108,26 @@ function inset(dx,dy) {
   return Math.min(distance*0.45,distance/(Math.hypot(dx/42,dy/19)||1));
 }
 
-function splash(ctx,renderer,heading,age,power,colour,seed,absorbed) {
-  // Work in the incoming frame. The slug flattens along the tangent,
-  // throws a pair of lateral sheets, then recoils back towards its source.
-  if(age<0 || age>=0.55)return;
-  const lamella=Math.max(0,1-age/0.125);
-  if(lamella>0)drop(ctx,renderer,-age*42,0,Math.PI/2,8*power*lamella,2.1,colour,heading);
-  for(let i=0;i<20;i++) {
-    if(absorbed & (1<<i))continue;
-    const bead=spray(i,seed,power,age);
-    if(!bead)continue;
-    const {x,y,angle,radius}=bead;
-    if(i<7 && age<0.105)neck(ctx,0,0,x,y,4.8*(1-age/0.105),colour);
-    drop(ctx,renderer,x,y,angle,radius,1+1.55*Math.exp(-age*16),colour,heading);
-  }
+function tint(player,op,power) {
+  return player?(power>1.2?'#e29fff':power>1?'#8bdaff':'#65ffdf'):palette[op];
 }
 
-function draw(ctx,renderer,sx,sy,tx,ty,age,duration,op,kind,power,wreck) {
+function draw(ctx,renderer,sx,sy,tx,ty,age,duration,op,kind,power,load=0) {
   const player=kind==='hit', shield=kind==='ship-hit';
   const dx=tx-sx, dy=ty-sy;
   const distance=Math.hypot(dx,dy);
-  const colour=player?(power>1.2?'#e29fff':power>1?'#8bdaff':'#65ffdf'):palette[op];
+  const colour=tint(player,op,power);
   // Keep the physics origin at the hull centre but land on its near face.
   const length=distance-(player?inset(dx,dy):0);
   ctx.save();
   const heading=Math.atan2(dy,dx);
   ctx.translate(sx,sy);ctx.rotate(heading);
-  if(!shield && age<duration)flight(ctx,renderer,heading,op,player,power,length,age/duration,colour);
+  if(!shield && age<duration)flight(ctx,renderer,heading,op,player,power,length,age/duration,colour,load);
   else {
-    ctx.translate(length,0);
-    splash(ctx,renderer,heading,shield?age:age-duration,power,colour,tx*0.3+ty,wreck?.absorbed);
+    const elapsed=shield?age:age-duration;
+    const sheet=1-elapsed/0.125;
+    if(sheet>0)drop(ctx,renderer,length-elapsed*42,0,Math.PI/2,size(power,load)*sheet,2.1,colour,heading);
   }
   ctx.restore();
 }
-module.exports={path,draw,neck,spray,inset};
+module.exports={path,collect,draw,neck,spray,inset,tint};

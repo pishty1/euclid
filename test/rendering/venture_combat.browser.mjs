@@ -4,7 +4,7 @@ const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const browser = await chromium.launch({channel: 'chrome'});
 const url = process.env.EUCLID_URL || 'http://127.0.0.1:8132/';
 
-async function combat(mobile, gpu) {
+async function combat(mobile, gpu, earn=false) {
   const viewport = mobile ? {width:390, height:844} : {width:1280, height:800};
   const page = await browser.newPage({viewport, hasTouch:mobile, isMobile:mobile});
   const errors = [];
@@ -17,6 +17,8 @@ async function combat(mobile, gpu) {
     const draw=proto.drawImage, arc=proto.arc;
     window.hullFrames=new Set();
     window.dropFrames=new Map();
+    window.shotRadii=[];
+    window.visible=new Map();
     window.shaderDrops=0;
     window.fusionFrames=new Set();
     window.hullSizes=new Map();
@@ -45,6 +47,10 @@ async function combat(mobile, gpu) {
     proto.arc=function(x,y,r,...args) {
       if(r===0.93) {
         const time=performance.now();
+        if(this.strokeStyle==='#65ffdf') {
+          const {a,b,c,d}=this.getTransform();
+          window.shotRadii.push(Math.sqrt(Math.abs(a*d-b*c)));
+        }
         window.dropFrames.set(time,(window.dropFrames.get(time)||0)+1);
       }
       return arc.call(this,x,y,r,...args);
@@ -54,6 +60,7 @@ async function combat(mobile, gpu) {
     CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
       if (/^\d+ [−+×/] \d+$/.test(text)) {
         window.firstEquation ??= text;
+        if(this.getTransform().f>0)window.visible.set(text,performance.now());
         window.hullSizes.set(text,hullHeight);
       }
       return paint.call(this, text, ...args);
@@ -71,9 +78,12 @@ async function combat(mobile, gpu) {
     let seed=13;
     Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/8589934592);
   });
-  await page.locator('#venture-pause[aria-label="Start"]').click();
-  await page.locator('#venture-pause[aria-label="Pause"]').waitFor();
+  // Start on a fixed clock tick. Even one extra frame changes the
+  // fracture seed and whether the second shot passes through a drop.
   await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
+  await page.locator('#venture-pause[aria-label="Start"]').evaluate(button=>button.click());
+  await page.clock.runFor(64);
+  await page.locator('#venture-pause[aria-label="Pause"]').waitFor();
 
 
   // Sample the shield annulus outside the ship, excluding text and keypad.
@@ -87,18 +97,23 @@ async function combat(mobile, gpu) {
       const ctx = new OffscreenCanvas(100,100).getContext('2d');
       ctx.drawImage(img,0,0);
       const pixels = ctx.getImageData(0,0,100,100).data;
-      let ring = 0, hull = 0, blue=0, violet=0;
+      // A drifting droplet can be bright inside the annulus. A ready
+      // ring spans many angles even when a few beads cross the rim.
+      let hull=0;
+      const blue=new Set(), violet=new Set();
+      const coloured=new Set();
       for (let i=0; i<10000; i++) {
         const r = Math.hypot(i%100-50, Math.floor(i/100)-50);
         if (r>29 && r<46) {
           const red=pixels[4*i], green=pixels[4*i+1], b=pixels[4*i+2];
-          if(b>160)ring++;
-          if(b>160 && b>red+65)blue++;
-          if(b>160 && red>green+45)violet++;
+          const sector=Math.floor(12*Math.atan2(Math.floor(i/100)-50,i%100-50)/Math.PI);
+          if(b>160)coloured.add(sector);
+          if(b>160 && b>red+65)blue.add(sector);
+          if(b>160 && red>green+45)violet.add(sector);
         }
         if (r<22 && pixels[4*i]>100 && pixels[4*i+1]>145) hull++;
       }
-      return {ring, hull, blue, violet};
+      return {ring:coloured.size, hull, blue:blue.size, violet:violet.size};
     }, frame.toString('base64'));
   }
   async function readiness(arc,nova) {
@@ -106,12 +121,48 @@ async function combat(mobile, gpu) {
     assert.equal(await page.locator('#venture-nova').isEnabled(),nova);
     const pixels=await highlights();
     assert.ok(pixels.hull>145,'player remains visible independently of the ring');
-    assert.equal(pixels.blue>90,arc,'blue mercury follows Twin Arc readiness');
-    assert.equal(pixels.violet>65,nova,'violet mercury follows Nova readiness');
-    if(!arc)assert.ok(pixels.ring<20,'no ring when specials cannot fire');
+    assert.equal(pixels.blue>=8,arc,'blue mercury follows Twin Arc readiness');
+    assert.equal(pixels.violet>=8,nova,'violet mercury follows Nova readiness');
+    if(!arc)assert.ok(pixels.ring<10,'no ring when specials cannot fire');
   }
   await page.clock.runFor(1800);
   await readiness(false,false);
+  const shields = page.locator('#venture-status-shields');
+  const score = page.locator('#venture-status-score');
+  const charge = page.locator('#venture-status-charge');
+  await page.keyboard.press('q');
+  await page.keyboard.press('w');
+  await page.clock.runFor(32);
+  assert.equal(await shields.textContent(),'◆3','too few targets, no shields spent');
+  if(earn) {
+    for(let n=1;n<=8;n++) {
+      let equation;
+      for(let i=0;i<10 && !equation;i++) {
+        await page.clock.runFor(500);
+        equation=await page.evaluate(()=>[...window.visible].find(([,time])=>performance.now()-time<35)?.[0]);
+      }
+      assert.ok(equation,'another equation entered the field');
+      const [x,op,y]=equation.split(' ');
+      await page.keyboard.type(String({'+':Number(x)+Number(y),'−':x-y,'×':x*y,'/':x/y}[op]));
+      await page.keyboard.press('Enter');
+      await page.clock.runFor(250);
+      assert.equal(await charge.textContent(),(n%8)+'/8');
+      assert.equal(await shields.textContent(),n<6?'◆3':n<8?'◆4':'◆5',
+        'perfect first wave and eighth correct answer each award one shield');
+    }
+    await page.clock.runFor(5600);
+    await readiness(true,true);
+    await page.locator('#venture-nova').tap();
+    await page.clock.runFor(450);
+    assert.equal(await shields.textContent(),'◆3');
+    assert.equal(await charge.textContent(),'0/8');
+    assert.equal(await score.textContent(),'★1310');
+    await readiness(false,false);
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log('Passed shield rewards and Nova button');
+    return;
+  }
   await page.clock.runFor(2800);
   await readiness(true,false);
   await page.clock.runFor(2900);
@@ -126,8 +177,6 @@ async function combat(mobile, gpu) {
   const [a, op, b] = (await page.evaluate(() => window.firstEquation)).split(' ');
   const answer = {'+':Number(a)+Number(b), '−':a-b, '×':a*b, '/':a/b}[op];
   const travel = {'+':550, '−':220, '×':650, '/':750}[op];
-  const shields = page.locator('#venture-status-shields');
-  const score = page.locator('#venture-status-score');
   await page.keyboard.type('99');
   await page.keyboard.press('Enter');
   await page.clock.runFor(100);
@@ -144,25 +193,26 @@ async function combat(mobile, gpu) {
   assert.ok(await peakDrops()>=20,'shield returns a spray at contact');
   await page.clock.runFor(600);
   await readiness(true,false);
-  await peakDrops();
+  const lingering=await peakDrops();
+  assert.ok(lingering>0,'reflected spray survives the old timeout');
   const neighbour=await page.evaluate(()=>[...window.hullSizes.keys()][1]);
   await page.keyboard.type(String(answer));
   await page.keyboard.press('Enter');
   await page.clock.runFor(100);
   assert.equal(await score.textContent(), '★0');
   const inFlight=await peakDrops();
-  assert.ok(inFlight>=2 && inFlight<=7,'a player drop and a short trail before impact');
+  assert.ok(inFlight>=2 && inFlight<=lingering+7,'a player drop and a short trail before impact');
   await page.clock.runFor(165);
   assert.equal(await score.textContent(), '★110');
   const count=await peakDrops();
-  assert.ok(count>=40 && count<=47,'a hull and the incoming drop split into separate beads');
+  assert.ok(count>=40 && count<=lingering+47,'a hull and the incoming drop split into separate beads');
   assert.equal(await page.evaluate(() => window.shaderDrops>0),gpu);
   await page.clock.runFor(200);
   assert.ok(await peakDrops()>=18,'rebounding drops persist after impact');
   await page.clock.runFor(1300);
   await peakDrops();
   await page.clock.runFor(90);
-  assert.equal(await peakDrops(),0,'the spray fully clears');
+  assert.ok(await peakDrops()>0,'loose mercury stays in play after the impact clears');
   if(mobile) {
     const size=await page.evaluate(name=>window.hullSizes.get(name),neighbour);
     const stages=await page.evaluate(()=>window.fusionFrames.size);
@@ -174,14 +224,32 @@ async function combat(mobile, gpu) {
     const [x,operator,y]=neighbour.split(' ');
     await page.keyboard.type(String({'+':Number(x)+Number(y),'−':x-y,'×':x*y,'/':x/y}[operator]));
     await page.keyboard.press('Enter');
+    await page.evaluate(()=>window.shotRadii=[]);
     await page.clock.runFor(270);
+    assert.ok(await page.evaluate(()=>Math.max(...window.shotRadii)>8.11),
+      'the next player shot grows as it crosses loose mercury');
     assert.equal(await score.textContent(),'★230','absorbing ship still takes its original answer');
     await page.clock.runFor(1800);
     await readiness(true,false);
-    await page.keyboard.press('q');
+    if(gpu)await page.keyboard.press('q');
+    else await page.locator('#venture-arc').tap();
     await page.clock.runFor(1200);
+    assert.equal(await charge.textContent(),'2/8','specials preserve charge');
+    assert.equal(await score.textContent(),'★330');
     assert.equal(await shields.textContent(),'◆1');
     await readiness(false,false);
+    await page.keyboard.press('q');
+    await page.keyboard.type('99');
+    await page.keyboard.press('Enter');
+    await page.clock.runFor(80);
+    assert.equal(await shields.textContent(),'◆1','Arc cannot spend the last shield');
+    assert.equal(await charge.textContent(),'0/8','wrong answer resets shield progress');
+  } else {
+    await page.clock.runFor(4000);
+    await readiness(true,false);
+    await page.keyboard.press('w');
+    await page.clock.runFor(50);
+    assert.equal(await shields.textContent(),'◆2','Nova must leave a shield in reserve');
   }
   assert.equal(await layer.isVisible(), gpu);
   assert.deepEqual(errors, []);
@@ -190,6 +258,7 @@ async function combat(mobile, gpu) {
 }
 
 try {
+  await combat(true, false, true);
   await combat(false, true);
   await combat(true, true);
   await combat(true, false);

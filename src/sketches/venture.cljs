@@ -346,7 +346,7 @@
 (defn new-game [state]
   (merge state {:mode :playing :wave 1 :score 0 :combo 0 :shields 3
                 :shield-charge 0 :shield-bloom 0 :shield-reason "" :special-pulse 0 :special-duration 0 :special-name "" :wave-perfect? true :wave-shield-earned? false :wave-reward-checked? false
-                :enemies [] :effects [] :memory-queue [] :memory-introduced? false :memory-pairs-spawned 0 :spawned 0 :used-equations #{} :spawn-timer 0
+                :enemies [] :effects [] :mercury (fracture/field) :memory-queue [] :memory-introduced? false :memory-pairs-spawned 0 :spawned 0 :used-equations #{} :spawn-timer 0
                 :next-id 0 :input "" :message "" :message-timer 0
                 :ship-angle 0 :aim-target nil :aim-until 0
                 :wave-timer 0 :clock 0 :flash 0 :last-time nil}))
@@ -571,21 +571,34 @@
     (update state :input #(if (= % "0") key (str % key)))
     :else state))
 
-(declare advance-wreck mercury-targets)
+(declare spill-impact mercury-targets effect-points)
 
-(defn advance-effects [{:keys [effects] :as state} dt]
-  (doseq [effect effects
-          :when (and (= :hit (:kind effect)) (not (:silent? effect)) (< (:age effect) (:duration effect))
-                     (>= (+ (:age effect) dt) (:duration effect)))]
-    (audio/play "blast" (name (:operation effect))))
-  (let [effects (mapv #(advance-wreck state (update % :age + dt) dt) effects)
-        impacts (count (filter #(and (= :incoming (:kind %)) (>= (:age %) (:duration %))) effects))]
-    {:impacts impacts
-     :effects (->> effects
-                   (map #(if (and (= :incoming (:kind %)) (>= (:age %) (:duration %)))
-                           (assoc % :kind :ship-hit :impact-radius (contact-radius state) :age (- (:age %) (:duration %))) %))
-                   (filter #(< (:age %) (if (= :hit (:kind %)) (+ (:duration %) 1.22)
-                                           (if (= :incoming (:kind %)) (:duration %) 1.1)))) vec)}))
+(defn collect-mercury [state dt {:keys [kind age duration] :as effect}]
+  (if (and (= kind :hit) (< age duration) (fracture/active (:mercury state)))
+    (let [[[sx sy] [tx ty]] (effect-points state effect)]
+      (assoc effect :load (drops/collect (:mercury state) sx sy tx ty (:power effect 1)
+                                         age duration dt (:load effect 0))))
+    effect))
+
+(defn advance-effects [{:keys [effects mercury] :as state} dt moved]
+  ;; Sweep every shot before spawning the new splashes for this frame.
+  (let [effects (mapv #(collect-mercury state dt %) effects)]
+    (doseq [{:keys [kind silent? age duration operation] :as effect} effects
+            :when (and (not= kind :ship-hit) (< age duration) (>= (+ age dt) duration))]
+      (when (and (= kind :hit) (not silent?))
+        (audio/play "blast" (name operation)))
+      (spill-impact state effect (- duration age)))
+    (let [targets (when (and (seq moved) (fracture/active mercury))
+                    (mercury-targets state moved dt))
+          effects (mapv #(update % :age + dt) effects)
+          impacts (count (filter #(and (= :incoming (:kind %)) (>= (:age %) (:duration %))) effects))]
+      (fracture/step mercury dt (ship-x state) (ship-y state) (contact-radius state)
+                     targets (:width state) (:height state))
+      {:impacts impacts
+       :effects (->> effects
+                     (map #(if (and (= :incoming (:kind %)) (>= (:age %) (:duration %)))
+                             (assoc % :kind :ship-hit :impact-radius (contact-radius state) :age (- (:age %) (:duration %))) %))
+                     (filter #(< (:age %) (if (= :ship-hit (:kind %)) 1.1 (+ (:duration %) 0.125)))) vec)})))
 
 (defn resolve-hits [state dt]
   ;; Keep a struck ship at its captured coordinates until the projectile arrives.
@@ -639,10 +652,7 @@
         departed (filter #(escaped-enemy? state %) enemies)
         previews (filter #(= :preview (:memory-stage %)) departed)
         escaped (count (remove #(= :preview (:memory-stage %)) departed))
-        targets (when (some #(and (= :hit (:kind %)) (>= (+ (:age %) dt) (:duration %)))
-                            (:effects state))
-                  (mercury-targets state enemies dt))
-        {:keys [effects impacts]} (advance-effects (assoc state :mercury-targets targets) dt)
+        {:keys [effects impacts]} (advance-effects state dt enemies)
         shields (max 0 (- (:shields state) escaped impacts))
         advanced (-> state
                      (assoc :enemies (filterv #(not (escaped-enemy? state %)) enemies) :shields shields :effects effects)
@@ -676,6 +686,7 @@
       :else advanced)))
 
 (defn resize-state [state width height]
+  (fracture/resize (:mercury state) (/ width (:width state)) (/ height (:height state)))
   (let [lanes (max 2 (min 7 (int (/ width 160))))
         remap (fn [entity]
                 (update entity :lane #(min (dec lanes) (int (* lanes (/ (+ % 0.5) (:lanes state)))))))]
@@ -704,7 +715,7 @@
                   (case (:mode state)
                     :playing (update-aim (advance-game state dt) dt)
                     :over (-> state
-                              (assoc :effects (:effects (advance-effects state dt)))
+                              (assoc :effects (:effects (advance-effects state dt nil)))
                               (update :flash #(max 0 (- % dt))))
                     state))]
       (when-let [controls (.getElementById js/document "venture-controls")]
@@ -985,29 +996,18 @@
       :preview "#ffdf78"
       (css-color (:color (enemy-styles (:operation hull)))))))
 
-(defn advance-wreck [state effect dt]
-  (let [elapsed (- (:age effect) (:duration effect))]
-    (if (and (= :hit (:kind effect)) (<= 0 elapsed 1.22))
-      (let [[[sx sy] [tx ty]] (effect-points state effect)
-            wreck (or (:wreck effect) (break-hull state effect (- tx sx) (- ty sy)))
-            capture (fusion/collector (:mercury-targets state) wreck sx sy tx ty
-                                      (:power effect 1) elapsed dt (liquid-color effect))]
-        (assoc effect :wreck (fracture/advance wreck elapsed (- (ship-x state) tx)
-                                              (- (ship-y state) ty) (contact-radius state) capture)))
-      effect)))
-
-(defn draw-wreckage [state]
-  (doseq [{:keys [wreck age duration] :as effect} (:effects state)
-          :when (and wreck (< (- age duration) 1.22))]
-    (let [[_ [x y]] (effect-points state effect)]
-      (fracture/draw (:context state) (:gpu state) wreck x y (- age duration) (liquid-color effect)))))
+(defn spill-impact [state {:keys [kind operation] :as effect} delay]
+  (let [[[sx sy] [tx ty]] (effect-points state effect)
+        wreck (when (= kind :hit) (break-hull state effect (- tx sx) (- ty sy)))]
+    (fracture/spill (:mercury state) wreck sx sy tx ty (:power effect 1)
+                    (:id (weapons operation)) (when wreck (liquid-color effect)) delay (:load effect 0))))
 
 (defn draw-drops [state effects]
   (doseq [{:keys [age duration operation kind power] :as effect} effects
-          :when (< (if (= kind :ship-hit) age (- age duration)) 0.55)]
+          :when (< (if (= kind :ship-hit) age (- age duration)) 0.125)]
     (let [[[sx sy] [tx ty]] (effect-points state effect)]
       (drops/draw (:context state) (:gpu state) sx sy tx ty age duration
-                  (:id (weapons operation)) (name kind) (or power 1) (:wreck effect)))))
+                  (:id (weapons operation)) (name kind) (or power 1) (:load effect 0)))))
 
 (defn draw-combat [state]
   (let [hidden? (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state)))
@@ -1016,7 +1016,7 @@
         shield (shield-settings state kick)
         above (when-not (over-player? state) shield)
         rendered? (gpu/draw (:gpu state) (:width state) (:height state) above)]
-    (when-not hidden? (draw-wreckage state))
+    (when-not hidden? (fracture/draw (:context state) (:gpu state) (:mercury state)))
     ;; When an equation passes over the player, draw the ship below it.
     (when-not (and rendered? above)
       (when shield (gpu/drawShield (:context state) shield))

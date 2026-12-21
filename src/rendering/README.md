@@ -35,11 +35,15 @@ shared edges disperse the liquid along the strike.
 
 The 2D approximation steps at 120 Hz on game time. Droplets stretch along
 their path, then oscillate around a circular shape. Thin connections contract
-and break. Slow contacts within the same splash can merge after the first
-90 ms. Faster contacts transfer momentum and spin. Droplets can rebound off
-the shield without doing additional damage. The last drops fade by 1.22 seconds.
-Both the hull fragments and the fine spray from a player hit can merge
-with other ships. Each moving hull, including individual stack levels
+and break. A shared field keeps both fragments and spray across waves,
+including spray from shield hits. Slow contacts merge after 90 ms, with
+120 ms for fine jets to separate. Faster contacts exchange momentum and
+spin. A sweep along the x axis skips distant pairs. The shield deflects
+debris without any additional damage. Loose droplets drift down with the
+star field and retain their size until collected, merged or fully offscreen.
+Pause freezes the field and starting a new flight clears it.
+
+Enemy ships can absorb loose mercury long after the blast. Each moving hull, including individual stack levels
 and memory vessels, tests contacts against a cached alpha mask of its
 current shape. The sweep finds the earliest contact within the physics
 step. Neighbouring coverage samples estimate the surface normal. Relative
@@ -55,8 +59,13 @@ Canvas uses the same timing and slip with a curved gradient meniscus.
 
 The first hull touched reserves the drop's area once. Visible growth
 follows the transfer, capped at 11.5% on each axis. Equation text, answers,
-score and shields are unaffected by absorption. Shots in flight and spray
-from the player's shield do not participate.
+score and shields are unaffected by absorption.
+
+Normal player shots, Twin Arc and Nova sweep their curved paths for loose
+beads before impact. The head and tail grow with collected area. The
+display radius approaches twice the unloaded radius, and all collected
+area returns to the twenty spray beads on impact. Pickups leave flight
+time, targeting and damage unchanged.
 
 Run `node --test test/rendering/venture_{drops,fracture,fusion}.test.cjs` for these checks.
 
@@ -75,8 +84,10 @@ timing and targeting are independent of ring visibility.
 With a production build served locally, run
 `EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
 using Playwright and Chrome with WebGPU. The test checks the ship, shield, animated hulls, droplet trails and impact spray,
-absorption, weapon readiness colours, pausing in flight, damage and score timing on desktop and emulated mobile,
-including mobile with WebGPU disabled.
+persistent debris, bullet growth, absorption, weapon readiness colours,
+pausing in flight, damage and score timing on desktop and emulated mobile,
+including mobile with WebGPU disabled. A two-wave run verifies shield
+rewards, the reserve requirement and the cost of using Nova.
 
 Weapon-name captions are omitted under enemy ships. Stacks start at wave 4 and remain one moving target: solve the lower equation first, then apply the upper
 ships’ operations and adjacent operands, in bottom-to-top order. A lower `4 + 9` with upper `× 3` needs
