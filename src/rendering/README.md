@@ -3,9 +3,12 @@
 Add Venture uses one WGSL mercury reflection function for the player's
 hull, shield, enemies and projectiles. A transparent WebGPU layer draws
 the player above the Quil game canvas. The ship turns to fire, recoils
-and holds its heading. A distance field forms the keel and swept wings.
-Canvas draws a gradient version when WebGPU is unavailable or an equation
-passes over the player.
+and holds its heading. The 112-pixel ship and ring layer renders at three
+samples per axis per game pixel. A distance field joins swept wings and
+two engine pods to the keel. The canopy is recessed into the metal. The wings
+flex and the twin jets lengthen during recoil. Canvas draws a matching
+gradient version when WebGPU is unavailable or an equation passes over
+the player.
 
 A second WebGPU pass at startup renders a 32-frame loop for each arithmetic
 and memory hull plus 32 lighting angles for droplets. These share a single
@@ -39,8 +42,10 @@ and break. A shared field keeps both fragments and spray across waves,
 including spray from shield hits. Slow contacts merge after 90 ms, with
 120 ms for fine jets to separate. Faster contacts exchange momentum and
 spin. A sweep along the x axis skips distant pairs. The shield deflects
-debris without any additional damage. Loose droplets drift down with the
-star field and retain their size until collected, merged or fully offscreen.
+debris without any additional damage. Local eddies turn the initial blast
+velocity. Two travelling waves carry the drops down the screen together
+at a mean flow of 32 game pixels per second. Larger drops react more slowly.
+Drops retain their size until collected, merged or fully offscreen.
 Pause freezes the field and starting a new flight clears it.
 
 Enemy ships can absorb loose mercury long after the blast. Each moving hull, including individual stack levels
@@ -57,9 +62,15 @@ changing curvature as two small crests travel along the lip and decay.
 A shared scratch texture and upload buffer handle successive hulls.
 Canvas uses the same timing and slip with a curved gradient meniscus.
 
-The first hull touched reserves the drop's area once. Visible growth
-follows the transfer, capped at 11.5% on each axis. Equation text, answers,
-score and shields are unaffected by absorption.
+The first hull touched reserves the drop's volume once. The simulation
+treats the original hull as a sheet of unit thickness, with its area taken
+from the alpha mask on first contact. Absorption reverses the radius
+contraction used in fracture. As the bead drains, the projected hull area
+increases in proportion to volume. The outline, collision mask and point
+of impact grow together. Each axis can grow by 40% before additional metal
+adds thickness to preserve space between equations. Breaking the hull
+redistributes its full volume, including partially absorbed drops.
+Equation text, answers, score and shields are unaffected by absorption.
 
 Normal player shots, Twin Arc and Nova sweep their curved paths for loose
 beads before impact. The head and tail grow with collected area. The

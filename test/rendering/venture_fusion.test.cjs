@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {surface,target,absorb,profile,followEdge}=require('../../src/rendering/venture_fusion.js');
-const {advance,field,spill}=require('../../src/rendering/venture_fracture.js');
+const {surface,volume,contraction,target,absorb,profile,followEdge}=require('../../src/rendering/venture_fusion.js');
+const {advance,field,spill,fracture}=require('../../src/rendering/venture_fracture.js');
 
 // A narrow cross leaves the corners transparent, like the moving hulls.
 function hull(x,y,oldY=y) {
@@ -55,12 +55,16 @@ test('a later enemy can absorb lingering shield spray after the original impact 
 test('the contact motion settles and growth is bounded and local to each hull',()=>{
   const h=hull(0,0);
   const at=t=>target({},h.metal,0,82,1,0,0,0,t,1/60);
-  for(let i=0;i<80;i++)absorb([h],0,11,0,10,6,0,1/60);
+  absorb([h],0,11,0,10,2,0,1/60);
   const pulse=at(1.05), settled=at(2);
   assert.ok(pulse.sx>1 && pulse.sx<settled.sx);
   assert.equal(pulse.sx,pulse.sy,'the distant edges do not squash');
   assert.equal(settled.sx,settled.sy);
-  assert.ok(settled.sx>1 && settled.sx<=1.115);
+  assert.ok(Math.abs(settled.sx**2-(1+4*Math.PI/(41*contraction**2)))<1e-8);
+  const probe=t=>({...at(t),mask:h.mask});
+  assert.ok(!absorb([hull(0,0)],13,0,12.8,0,1,0,1/60));
+  assert.ok(absorb([probe(2)],13,0,12.8,0,1,0,1/60));
+  assert.ok(at(3).sx>settled.sx);
   assert.equal(hull(0,0).sx,1);
 });
 
@@ -124,4 +128,17 @@ test('the neck returns to the connected lip after catching a satellite',()=>{
   const j={x:0,y:10,nx:0,ny:1,thickness:1,tint:0.1};
   followEdge(j,{width,height,alpha},1);
   assert.ok(Math.abs(j.y-3)<0.25);
+});
+
+test('swollen hulls keep surplus mass and break into drops of the right total volume',()=>{
+  const h=hull(0,0);
+  for(let i=0;i<5;i++)absorb([h],0,11,0,10,4,0,1/60);
+  const grown=target({},h.metal,0,82,0,0,0,0,2,1/60);
+  assert.equal(grown.sy,1.4);
+  const total=41+5*16*Math.PI/contraction**2;
+  assert.ok(Math.abs(volume(h.metal)-total)<1e-8);
+  const image={width:20,height:20,data:new Uint8Array(1600).fill(255)};
+  const pieces=fracture(image,14,0,-1,40,1,volume(h.metal)).bodies;
+  const actual=pieces.reduce((sum,p)=>sum+Math.PI*(p.radius/contraction)**2,0);
+  assert.ok(Math.abs(actual-total)<1e-8);
 });

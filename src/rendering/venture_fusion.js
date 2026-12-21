@@ -11,17 +11,27 @@ function rgb(colour) {
   }
   return colour.match(/[0-9]+/g).map(v=>Number(v)/255);
 }
-function surface() {return {area:0,joins:[]};}
+// In this top-down simulation a parcel of unit thickness rounds up
+// to a bead with a smaller projected radius. Use the same conversion
+// for fracture, free drops and the volume deposited back into a hull.
+const contraction=0.84;
+function surface() {return {area:0,base:0,joins:[]};}
+function volume(metal) {
+  return metal.base+metal.area/(contraction*contraction);
+}
 
 // Reserve the area once on contact. Transfer it gradually as the exposed
 // lobe drains into the rim. No whole-ship oscillation or sudden size jump.
 function shape(metal,time) {
+  if(!metal.base)return 1;
   let area=metal.area;
   for(const j of metal.joins) {
     const progress=clamp((time-j.time)/j.duration,0,1);
     area-=Math.PI*j.r*j.r*(1-smooth(progress));
   }
-  return 1+0.115*(1-Math.exp(-Math.max(0,area)/490));
+  // Area follows mass. Above 40% linear growth additional mercury
+  // increases thickness so neighbouring equations stay readable.
+  return Math.min(1.4,Math.sqrt(1+Math.max(0,area)/(metal.base*contraction**2)));
 }
 
 function target(renderer,metal,kind,width,id,x,oldY,y,time,dt) {
@@ -90,6 +100,13 @@ function absorb(targets,x0,y0,x1,y1,r,lag,step,colour) {
   }
   if(!recipient)return false;
   const {metal,time}=recipient;
+  // Freeze the rest volume on first contact. Breathing of the animated
+  // outline must not change how much metal this ship holds.
+  if(!metal.base) {
+    const mask=recipient.mask();
+    mask.coverage??=mask.alpha.reduce((sum,a)=>sum+a,0)/255;
+    metal.base=mask.coverage*recipient.sx;
+  }
   metal.area+=Math.PI*r*r;
   const {nx,ny,normal,tangent}=first;
   const radius=r/recipient.sy;
@@ -194,4 +211,4 @@ function draw(ctx,renderer,metal,kind,colour,width,time,id) {
   ctx.restore();
 }
 
-module.exports={surface,target,absorb,draw,profile,followEdge};
+module.exports={surface,shape,volume,contraction,target,absorb,draw,profile,followEdge};

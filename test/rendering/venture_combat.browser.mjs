@@ -99,7 +99,7 @@ async function combat(mobile, gpu, earn=false) {
       const pixels = ctx.getImageData(0,0,100,100).data;
       // A drifting droplet can be bright inside the annulus. A ready
       // ring spans many angles even when a few beads cross the rim.
-      let hull=0;
+      let hull=0, leftJet=0, rightJet=0, gap=0;
       const blue=new Set(), violet=new Set();
       const coloured=new Set();
       for (let i=0; i<10000; i++) {
@@ -111,9 +111,15 @@ async function combat(mobile, gpu, earn=false) {
           if(b>160 && b>red+65)blue.add(sector);
           if(b>160 && red>green+45)violet.add(sector);
         }
+        const x=i%100-50, y=Math.floor(i/100)-50;
+        if(y>=13 && y<=20 && pixels[4*i+1]>135 && pixels[4*i+2]>130) {
+          if(Math.abs(x+8)<=3)leftJet++;
+          if(Math.abs(x-8)<=3)rightJet++;
+          if(Math.abs(x)<=2)gap++;
+        }
         if (r<22 && pixels[4*i]>100 && pixels[4*i+1]>145) hull++;
       }
-      return {ring:coloured.size, hull, blue:blue.size, violet:violet.size};
+      return {ring:coloured.size, hull, leftJet,rightJet,gap, blue:blue.size, violet:violet.size};
     }, frame.toString('base64'));
   }
   async function readiness(arc,nova) {
@@ -127,6 +133,9 @@ async function combat(mobile, gpu, earn=false) {
   }
   await page.clock.runFor(1800);
   await readiness(false,false);
+  const idle=await highlights();
+  assert.ok(idle.leftJet>=6 && idle.rightJet>=6 && idle.gap<4,
+    'two separate engines are visible before a weapon is ready');
   const shields = page.locator('#venture-status-shields');
   const score = page.locator('#venture-status-score');
   const charge = page.locator('#venture-status-charge');
@@ -218,7 +227,7 @@ async function combat(mobile, gpu, earn=false) {
     const stages=await page.evaluate(()=>window.fusionFrames.size);
     if(gpu)assert.ok(stages>3,'the live mercury surface grows across multiple frames');
     else assert.equal(stages,0);
-    assert.ok(size>1 && size<=1.116,'survivor retains a bounded amount of mercury');
+    assert.ok(size>1 && size<=1.401,'survivor retains a bounded amount of mercury');
     assert.equal(await score.textContent(),'★110');
     assert.equal(await shields.textContent(),'◆2');
     const [x,operator,y]=neighbour.split(' ');

@@ -1,10 +1,10 @@
 const {drop}=require('./venture_armour.js');
-const {absorb}=require('./venture_fusion.js');
+const {absorb,contraction}=require('./venture_fusion.js');
 const {neck,spray,inset,tint}=require('./venture_drops.js');
 
 // Partition the struck silhouette into parcels of liquid. Coverage gives
 // each parcel its mass and the shared edges distribute the incoming impulse.
-function fracture({width, height, data}, seed, dx, dy, drift, power) {
+function fracture({width, height, data}, seed, dx, dy, drift, power, volume=0) {
   const random = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     return seed / 4294967296;
@@ -14,7 +14,15 @@ function fracture({width, height, data}, seed, dx, dy, drift, power) {
   // Place the first cells across the visible liquid, then smaller beads
   // along the path of the strike. Empty space around a wing gets no seeds.
   const solid=[];
-  for (let i=0; i<width*height; i++) if (data[4*i+3]) solid.push(i);
+  let coverage=0;
+  for (let i=0; i<width*height; i++) {
+    const alpha=data[4*i+3];
+    if(alpha)solid.push(i);
+    coverage+=alpha/255;
+  }
+  // The silhouette already includes the swollen rim. Normalise it to the
+  // actual volume once, including undrained beads and excess thickness.
+  const density=volume && coverage?volume/coverage:1;
   const pieces=[];
   const count=Math.min(solid.length,Math.round(26*power));
   for (let i=0; i<count; i++) {
@@ -36,7 +44,7 @@ function fracture({width, height, data}, seed, dx, dy, drift, power) {
   const phaseX=random()*6, phaseY=random()*6;
   const owner = new Int8Array(width * height).fill(-1);
   for (let i=0; i<owner.length; i++) {
-    const m = data[i*4+3]/255;
+    const m = density*data[i*4+3]/255;
     if (!m) continue;
     const col=i%width, row=Math.floor(i/width);
     const x=col-width/2+0.5, y=row-height/2+0.5;
@@ -58,7 +66,7 @@ function fracture({width, height, data}, seed, dx, dy, drift, power) {
   for (const p of bodies) {
     p.x/=p.mass; p.y/=p.mass;
     p.inertia=Math.max(p.mass, p.inertia-p.mass*(p.x*p.x+p.y*p.y));
-    p.radius=Math.sqrt(p.mass/Math.PI)*0.84;
+    p.radius=Math.sqrt(p.mass/Math.PI)*contraction;
     p.drag=drag(p.radius);
     p.strain=0;
     p.rate=0;
@@ -186,10 +194,10 @@ function field() {
   return {bodies:[],bridges:[],tick:0,time:0};
 }
 
-function spill(world,wreck,sx,sy,tx,ty,power,op,colour,delay,load=0) {
+function spill(world,wreck,sx,sy,tx,ty,power,op,colour,delay,load=0,scale=1) {
   const born=world.time+delay;
   const heading=Math.atan2(ty-sy,tx-sx);
-  const offset=wreck?inset(tx-sx,ty-sy):0;
+  const offset=wreck?inset(tx-sx,ty-sy,scale):0;
   const x=tx-offset*Math.cos(heading), y=ty-offset*Math.sin(heading);
   const group={born,x,y,parcels:wreck?.bodies||[],jets:[]};
   for(const p of group.parcels) {
@@ -202,7 +210,7 @@ function spill(world,wreck,sx,sy,tx,ty,power,op,colour,delay,load=0) {
     // Return all collected area to the spray at impact.
     const radius=Math.sqrt(jet.radius**2+load/20);
     const {speed,angle}=jet;
-    const direction=heading+angle, mass=Math.PI*(radius/0.84)**2;
+    const direction=heading+angle, mass=Math.PI*(radius/contraction)**2;
     const p={x,y,radius,mass,inertia:mass*radius*radius/2,angle:direction,
       vx:speed*Math.cos(direction),vy:speed*Math.sin(direction),spin:0,
       drag:drag(radius),strain:1.55,rate:-24,colour:ink,born,jet:true};
@@ -232,6 +240,27 @@ function contacts(bodies,t) {
   }
 }
 
+// The blast curls the initial velocity without adding speed. Sample
+// eddies in space and game time so nearby drops share a wake. A large
+// bead's lower drag gives it more inertia as the current turns.
+function advect(p,t,age,step) {
+  const y=p.y-32*t;
+  if(age<0.85 && age>0.03) {
+    const swirl=Math.sin(p.x*0.067+y*0.047-5*t)+0.65*Math.sin(y*0.083-p.x*0.043+3*t);
+    const turn=swirl*3.7*(1-age/0.85)**2*step;
+    const c=Math.cos(turn), s=Math.sin(turn), vx=p.vx;
+    p.vx=vx*c-p.vy*s;
+    p.vy=vx*s+p.vy*c;
+  }
+  // Two travelling waves perpendicular to their flow give neighbouring
+  // beads different paths without jitter or a random walk off the board.
+  const a=Math.sin(0.027*p.x+0.038*y+1.8*t);
+  const b=Math.sin(0.061*y-0.044*p.x-2.5*t);
+  const flow=Math.min(1,Math.max(0,age-0.12)*2.5)*(1-p.drag);
+  p.vx=p.vx*p.drag+flow*(17*a+11*b);
+  p.vy=p.vy*p.drag+flow*(32-12*a+8*b);
+}
+
 // Advance to game time, preserving the unused fraction of a step. The
 // player shield is a fixed circular collider and cannot take debris damage.
 const hz=120, angularDamping=Math.exp(-0.85/hz);
@@ -250,12 +279,7 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
       const x=p.x, y=p.y;
       const age=t-(p.born||0), step=Math.min(1/hz,age);
       p.x+=p.vx*step; p.y+=p.vy*step; p.angle+=p.spin*step;
-      // After the impulse subsides, entrain loose beads in the scrolling
-      // star field. Larger drops keep more inertia and drift at a different
-      // speed, so subsequent splashes and pursuing ships can catch them.
-      const flow=Math.min(1,Math.max(0,age-0.35));
-      p.vx*=p.drag;
-      p.vy=p.vy*p.drag+flow*(1-p.drag)*(20+Math.min(20,p.radius*2));
+      advect(p,t,age,step);
       p.spin*=angularDamping;
       const extent=p.radius*Math.max(1+p.strain,1/Math.max(0.56,1+p.strain));
       if((Number.isFinite(width) && (p.x+extent<0 || p.y+extent<0 || p.x-extent>width || p.y-extent>height)) ||

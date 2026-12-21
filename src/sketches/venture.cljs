@@ -376,7 +376,7 @@
   (let [width (q/width) height (.-innerHeight js/window)
         overlay (.querySelector js/document "#sketch canvas:not([data-venture-gpu])")]
     (assoc (new-game (merge (viewport-insets) {:width width :height height
-                     :hull-buffer (q/create-graphics 256 96)
+                     :hull-buffer (q/create-graphics 336 144)
                      :context (when overlay (.getContext overlay "2d"))
                      :gpu (when overlay (gpu/create (.getElementById js/document "sketch") overlay))
                      :lanes (max 2 (min 7 (int (/ width 160))))
@@ -571,13 +571,18 @@
     (update state :input #(if (= % "0") key (str % key)))
     :else state))
 
+(defn hull-metal [enemy] (nth (:metal enemy) (:level enemy 0)))
+
+(defn hull-scale [state enemy]
+  (if enemy (fusion/shape (hull-metal enemy) (:clock state)) 1))
+
 (declare spill-impact mercury-targets effect-points)
 
 (defn collect-mercury [state dt {:keys [kind age duration] :as effect}]
   (if (and (= kind :hit) (< age duration) (fracture/active (:mercury state)))
     (let [[[sx sy] [tx ty]] (effect-points state effect)]
       (assoc effect :load (drops/collect (:mercury state) sx sy tx ty (:power effect 1)
-                                         age duration dt (:load effect 0))))
+                                         age duration dt (:load effect 0) (hull-scale state (:hull effect)))))
     effect))
 
 (defn advance-effects [{:keys [effects mercury] :as state} dt moved]
@@ -618,8 +623,10 @@
 
 (defn escaped-enemy? [state enemy]
   ;; A formation is missed only after its highest hull has fully left the canvas.
-  (> (- (enemy-y state enemy) (* stack-spacing (count (stack-steps enemy))) (if (:memory-stage enemy) 52 34))
-     (:height state)))
+  (let [levels (count (stack-steps enemy))
+        scale (hull-scale state (assoc enemy :level levels))]
+    (> (- (enemy-y state enemy) (* stack-spacing levels) (* scale (if (:memory-stage enemy) 52 34)))
+       (:height state))))
 
 (defn move-enemies [state dt]
   (if-not (touch-controls? (:width state))
@@ -807,8 +814,6 @@
     (assoc enemy :level (inc i) :operation (:operation step)
                  :equation (str symbol " " (:operand step)))))
 
-(defn hull-metal [enemy] (nth (:metal enemy) (:level enemy 0)))
-
 (defn mercury-targets [state moved dt]
   ;; move-enemies retains input order. Sweep relative to each level's
   ;; previous and current position, even when the formation is stationary.
@@ -847,8 +852,10 @@
 (defn stack-boundary-points [state enemy]
   (when (seq (stack-steps enemy))
     (let [x (lane-x state (:lane enemy)) y (enemy-y state enemy)
-          top (- y (* stack-spacing (count (stack-steps enemy))) 36)
-          bottom (+ y 36) r 68
+          levels (count (stack-steps enemy))
+          top (- y (* stack-spacing levels) (* 36 (hull-scale state (assoc enemy :level levels))))
+          bottom (+ y (* 36 (hull-scale state enemy)))
+          r (* 68 (apply max (map #(fusion/shape % (:clock state)) (:metal enemy))))
           corners [[(- x r -8) top] [(+ x r -8) top] [(+ x r) (+ top 8)]
                    [(+ x r) (- bottom 8)] [(+ x r -8) bottom] [(- x r -8) bottom]
                    [(- x r) (- bottom 8)] [(- x r) (+ top 8)]]]
@@ -885,6 +892,7 @@
         color (if recall? [255 105 220] [255 223 120])
         label (if recall? "?" (:equation enemy))
         width (hull-size label true)
+        scale (hull-scale state enemy)
         pulse (+ 0.6 (* 0.4 (Math/pow (Math/sin (* (:clock state) 2)) 2)))]
     ;; Keep the oval and triangular memory beacons distinct from armed ships.
     (q/push-matrix) (q/translate x y) (q/no-stroke)
@@ -892,6 +900,7 @@
       (apply q/fill (conj color (* 14 pulse))) (q/ellipse 0 0 (+ width 16) 70))
     (fusion/draw (:context state) (:gpu state) (hull-metal enemy) (if recall? 5 4)
                  (css-color color) width (:clock state) (:id enemy) (:wreck? state))
+    (q/push-matrix) (q/scale scale)
     (q/no-fill) (q/stroke-weight 1.4)
     (if recall?
       (do
@@ -913,13 +922,14 @@
         (let [a (* (:clock state) 1.4) sx (* (/ (+ width 10) 2) (Math/cos a))
               sy (* 29 (Math/sin a))]
           (q/no-stroke) (apply q/fill (conj color 235)) (q/ellipse sx sy 4 4))))
+    (q/pop-matrix)
     (when-not (:wreck? state)
       (q/no-stroke) (q/text-align :center :center)
       (q/text-size (if recall? 28 18)) (q/fill 234 250 250) (q/text label 0 0)
       (q/text-size 10) (apply q/fill color)
-      (q/text (str (if recall? "RECALL " "REMEMBER ") (:memory-marker enemy)) 0 -44)
+      (q/text (str (if recall? "RECALL " "REMEMBER ") (:memory-marker enemy)) 0 (* -44 scale))
       (q/text-size 9) (apply q/fill (conj color 200))
-      (q/text (if recall? "FIRE ANSWER" "LET PASS") 0 35))
+      (q/text (if recall? "FIRE ANSWER" "LET PASS") 0 (* 35 scale)))
     (q/pop-matrix) (q/no-stroke)))
 
 (defn draw-enemy [state enemy targeted?]
@@ -981,13 +991,13 @@
       (q/clear)
       (q/push-matrix)
       (q/text-font "monospace")
-      (q/translate (- 128 (lane-x state (:lane enemy))) (- 48 (enemy-y state enemy)))
+      (q/translate (- 168 (lane-x state (:lane enemy))) (- 72 (enemy-y state enemy)))
       (if (:memory-stage enemy)
         (draw-memory-enemy snapshot enemy)
         (draw-single-enemy snapshot enemy false))
       (q/pop-matrix))
     (fracture/create (aget buffer "canvas") (+ (:id hull) (or y-offset 0) (int (* (:clock state) 1000)))
-                     dx dy drift (or power 1))))
+                     dx dy drift (or power 1) (fusion/volume (hull-metal enemy)))))
 
 (defn liquid-color [effect]
   (let [hull (:hull effect)]
@@ -1000,14 +1010,15 @@
   (let [[[sx sy] [tx ty]] (effect-points state effect)
         wreck (when (= kind :hit) (break-hull state effect (- tx sx) (- ty sy)))]
     (fracture/spill (:mercury state) wreck sx sy tx ty (:power effect 1)
-                    (:id (weapons operation)) (when wreck (liquid-color effect)) delay (:load effect 0))))
+                    (:id (weapons operation)) (when wreck (liquid-color effect)) delay (:load effect 0)
+                    (hull-scale state (:hull effect)))))
 
 (defn draw-drops [state effects]
   (doseq [{:keys [age duration operation kind power] :as effect} effects
           :when (< (if (= kind :ship-hit) age (- age duration)) 0.125)]
     (let [[[sx sy] [tx ty]] (effect-points state effect)]
       (drops/draw (:context state) (:gpu state) sx sy tx ty age duration
-                  (:id (weapons operation)) (name kind) (or power 1) (:load effect 0)))))
+                  (:id (weapons operation)) (name kind) (or power 1) (:load effect 0) (hull-scale state (:hull effect))))))
 
 (defn draw-combat [state]
   (let [hidden? (or (:menu-visible? state) (:audio-open? state) (= :paused (:mode state)))
@@ -1015,7 +1026,7 @@
         kick (recoil state)
         shield (shield-settings state kick)
         above (when-not (over-player? state) shield)
-        rendered? (gpu/draw (:gpu state) (:width state) (:height state) above)]
+        rendered? (gpu/draw (:gpu state) above)]
     (when-not hidden? (fracture/draw (:context state) (:gpu state) (:mercury state)))
     ;; When an equation passes over the player, draw the ship below it.
     (when-not (and rendered? above)

@@ -143,3 +143,23 @@ test('mercury from different blasts can coalesce after the bridges have cleared'
   assert.equal(world.bodies.length,1);
   close(world.bodies[0].mass,18);
 });
+
+test('the shared current bends trajectories while carrying loose drops downstream',()=>{
+  const world=field();
+  const beads=[100,120,300].map(x=>({x,y:50,vx:0,vy:0,angle:0,spin:0,
+    radius:3,mass:10,inertia:45,drag:0.98,born:0}));
+  world.bodies.push(...beads);
+  const turns=new Set();
+  let separation=0;
+  for(let frame=1;frame<=300;frame++) {
+    advance(world,frame/60,700,700,36,[],800,800);
+    if(frame>60) {
+      turns.add(Math.sign(beads[0].vx));
+      separation=Math.max(separation,Math.abs(beads[0].vx-beads[2].vx));
+      assert.ok(beads.every(p=>p.vy>0));
+    }
+  }
+  assert.equal(turns.size,2);
+  assert.ok(beads.every(p=>p.y>145 && p.y<260));
+  assert.ok(separation>8);
+});

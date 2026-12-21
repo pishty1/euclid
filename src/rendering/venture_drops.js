@@ -43,9 +43,9 @@ function elongation(length,u) {
 
 // Sweep the shot in its local frame, including the motion of loose beads.
 // Subdivide curved paths so a slow frame can't cut across an Arc or Nova.
-function collect(world,sx,sy,tx,ty,power,age,duration,dt,load) {
+function collect(world,sx,sy,tx,ty,power,age,duration,dt,load,scale=1) {
   const dx=tx-sx, dy=ty-sy, heading=Math.atan2(dy,dx);
-  const c=Math.cos(heading), s=Math.sin(heading), length=Math.hypot(dx,dy)-inset(dx,dy);
+  const c=Math.cos(heading), s=Math.sin(heading), length=Math.hypot(dx,dy)-inset(dx,dy,scale);
   const end=Math.min(dt,duration-age);
   const at=t=>path(0,true,power,0,length,(age+t)/duration);
   let a=at(0);
@@ -103,22 +103,22 @@ function spray(i,seed,power) {
           radius:2.2+1.12*Math.cos(i*4.19+seed)};
 }
 
-function inset(dx,dy) {
+function inset(dx,dy,scale=1) {
   const distance=Math.hypot(dx,dy);
-  return Math.min(distance*0.45,distance/(Math.hypot(dx/42,dy/19)||1));
+  return Math.min(distance*0.45,scale*distance/(Math.hypot(dx/42,dy/19)||1));
 }
 
 function tint(player,op,power) {
   return player?(power>1.2?'#e29fff':power>1?'#8bdaff':'#65ffdf'):palette[op];
 }
 
-function draw(ctx,renderer,sx,sy,tx,ty,age,duration,op,kind,power,load=0) {
+function draw(ctx,renderer,sx,sy,tx,ty,age,duration,op,kind,power,load=0,scale=1) {
   const player=kind==='hit', shield=kind==='ship-hit';
   const dx=tx-sx, dy=ty-sy;
   const distance=Math.hypot(dx,dy);
   const colour=tint(player,op,power);
   // Keep the physics origin at the hull centre but land on its near face.
-  const length=distance-(player?inset(dx,dy):0);
+  const length=distance-(player?inset(dx,dy,scale):0);
   ctx.save();
   const heading=Math.atan2(dy,dx);
   ctx.translate(sx,sy);ctx.rotate(heading);
