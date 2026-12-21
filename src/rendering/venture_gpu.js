@@ -34,14 +34,21 @@ ${silver}
  let t=v.info.x;
  let hit=v.info.z;
  let gain=v.info.w;
+ let nova=v.info.y>1.5;
  let wave=sin(3.*a-2.3*t)+0.65*sin(5.*a+1.6*t);
  let ripple=hit*cos(8.*dot(p/r,v.extra)-22.*(1.-hit));
  let radius=36.+1.4*wave+3.2*ripple+2.*gain;
  let width=3.5+1.25*sin(2.*a+t)+0.65*wave+gain;
  var d=abs(r-radius)-width;
- d=bead(d,p,0.86*t,43.+4.*sin(t*2.2),3.8);
- d=bead(d,p,0.86*t-0.22,44.+4.*sin(t*2.2-0.7),1.8);
- d=bead(d,p,3.4-0.67*t,43.+4.*cos(t*1.7),2.9);
+ // Left and right match the controls. Two beads for Arc, three for Nova.
+ let drift=0.085*sin(t*1.8);
+ d=bead(d,p,2.93+drift,44.+1.8*sin(t*2.2),3.5);
+ d=bead(d,p,3.35+drift,44.+1.8*cos(t*2.2),3.5);
+ if(nova){
+   d=bead(d,p,-0.38-drift,44.+1.7*cos(t*2.2),3.1);
+   d=bead(d,p,-drift,45.-1.7*sin(t*2.2),3.7);
+   d=bead(d,p,0.38-drift,44.-1.7*cos(t*2.2),3.1);
+ }
  // Derivatives follow both the waves and the liquid joins.
  let slope=vec2f(dpdx(d),dpdy(d));
  // Average across the tube to soften subpixel reflection bands.
@@ -49,8 +56,12 @@ ${silver}
            +silver(p,t,slope,d,width,gain,hit)
            +silver(p,t,slope,d+0.32,width,gain,hit))/3.;
  let cover=1.-smoothstep(-0.65,0.65,d);
- let glow=0.24*exp(-0.24*abs(d));
- return vec4f(mix(vec3f(0.2,0.95,0.86),metal,cover),max(cover,glow)*v.info.y);
+ let glow=0.36*exp(-0.27*abs(d));
+ let right=select(0.,smoothstep(-4.,4.,p.x),nova);
+ let signal=mix(vec3f(0.17,0.59,1.),vec3f(0.82,0.28,1.),right);
+ let silverLight=dot(metal,vec3f(0.22,0.58,0.2));
+ let liquid=signal*(0.39+0.56*silverLight)+0.64*max(0.,silverLight-0.64);
+ return vec4f(mix(signal,liquid,cover),max(cover,glow));
 }
 // The hull itself is a distance field. Fuse a tapered keel and swept
 // wings, then light the surface with the same reflections as the shield.
@@ -115,7 +126,7 @@ function create(host,overlay){
    r.context=canvas.getContext('webgpu');if(!r.context)throw Error('No GPU context');
    const format=r.api.getPreferredCanvasFormat();r.context.configure({device,format,alphaMode:'premultiplied'});
    // Optional: the gradient finish remains available during compilation.
-   armour.bake(device,format).then(sheet=>{if(!r.stopped)r.armour=sheet;})
+   armour.bake(device,format,r).then(sheet=>{if(!r.stopped)r.armour=sheet;})
      .catch(()=>{r.armour=null;});
    const module=device.createShaderModule({code:shader});const info=await module.getCompilationInfo();
    if(info.messages.some(m=>m.type==='error'))throw Error('Invalid shader');
@@ -143,7 +154,7 @@ function draw(r,width,height,shield){
    const encoder=device.createCommandEncoder();const pass=encoder.beginRenderPass({colorAttachments:[{view:r.context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:0}}]});
    pass.setBindGroup(0,r.group);
    if(shield){
-     pass.setPipeline(r.shield);pass.draw(6);
+     if(shield[5]>0){pass.setPipeline(r.shield);pass.draw(6);}
      pass.setPipeline(r.ship);pass.draw(6);
    }
    pass.end();device.queue.submit([encoder.finish()]);r.canvas.style.display='block';return true;
@@ -151,10 +162,14 @@ function draw(r,width,height,shield){
 }
 // Keep the same game-time ripples on the Canvas path, with a gradient
 // standing in for per-pixel reflections.
-function drawShield(ctx, [hit,gain,x,y,time,opacity,ix,iy]){
+function drawShield(ctx, [hit,gain,x,y,time,level,ix,iy]){
+ if(!level)return;
  ctx.save();
  ctx.translate(x,y);
- ctx.globalAlpha=opacity;
+ const nova=level===2;
+ const signal=ctx.createLinearGradient(-4,0,4,0);
+ signal.addColorStop(0,'#399dff');
+ signal.addColorStop(1,nova?'#d359ff':'#399dff');
  const silver=ctx.createLinearGradient(-18,-38,18,38);
  silver.addColorStop(0,'#819db5');
  silver.addColorStop(0.33,'#f3ffff');
@@ -171,12 +186,25 @@ function drawShield(ctx, [hit,gain,x,y,time,opacity,ix,iy]){
    ctx.lineTo(dx*radius,dy*radius);
  }
  ctx.closePath();
- ctx.strokeStyle='#59fce447';ctx.lineWidth=10+2*gain;ctx.stroke();
- ctx.strokeStyle=silver;ctx.lineWidth=6+2*gain;ctx.stroke();
+ ctx.strokeStyle=signal;ctx.globalAlpha=0.24;ctx.lineWidth=11+2*gain;ctx.stroke();
+ ctx.globalAlpha=1;ctx.lineWidth=7+2*gain;ctx.stroke();
+ ctx.globalAlpha=0.6;ctx.strokeStyle=silver;ctx.lineWidth=4+2*gain;ctx.stroke();
+ ctx.globalAlpha=1;
  ctx.strokeStyle='#f4ffff99';ctx.lineWidth=1;ctx.stroke();
- ctx.fillStyle=silver;
- const angle=0.86*time, orbit=43+4*Math.sin(time*2.2);
- ctx.beginPath();ctx.arc(Math.cos(angle)*orbit,Math.sin(angle)*orbit,3.8,0,2*Math.PI);ctx.fill();
+ const drift=0.085*Math.sin(time*1.8), phase=time*2.2;
+ function bead(angle,orbit,radius){
+   ctx.fillStyle=signal;
+   const px=Math.cos(angle)*orbit, py=Math.sin(angle)*orbit;
+   ctx.beginPath();ctx.arc(px,py,radius,0,2*Math.PI);ctx.fill();
+   ctx.fillStyle='#edfcff';ctx.beginPath();ctx.arc(px-0.6,py-0.7,radius*0.51,0,2*Math.PI);ctx.fill();
+ }
+ bead(2.93+drift,44+1.8*Math.sin(phase),3.5);
+ bead(3.35+drift,44+1.8*Math.cos(phase),3.5);
+ if(nova){
+   bead(-0.38-drift,44+1.7*Math.cos(phase),3.1);
+   bead(-drift,45-1.7*Math.sin(phase),3.7);
+   bead(0.38-drift,44-1.7*Math.cos(phase),3.1);
+ }
  ctx.restore();
 }
 // Silver swept wings for Canvas and for frames where the ship needs

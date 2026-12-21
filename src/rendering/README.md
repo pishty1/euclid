@@ -26,7 +26,7 @@ points, impact audio and streak rewards resolve at arrival. A wrong answer
 during flight still resets the streak. Pausing freezes the simulation and
 replay clears pending shots.
 
-The incoming drop flattens on the near face of a hull or the shield rim,
+The incoming drop flattens on a hull or the visible weapon ring,
 then sprays smaller beads back towards the source. A reusable buffer captures
 the struck silhouette without the equation. Distorted Voronoi cells divide it
 into up to 26 parcels for a direct hit, 29 for Twin Arc and 38 for Nova.
@@ -41,26 +41,41 @@ the shield without doing additional damage. The last drops fade by 1.22 seconds.
 Both the hull fragments and the fine spray from a player hit can merge
 with other ships. Each moving hull, including individual stack levels
 and memory vessels, tests contacts against a cached alpha mask of its
-current shape. A swept drop deposits its area once on the first hull
-it touches. The bead flattens against the moving rim and draws a glint
-in its original colour as it flows in. The hull flexes, then retains
-up to 11.5% growth on each axis until it leaves play. Equation text,
-answers, score and shields are unaffected by absorption. Shots in flight
-and spray from the player's shield do not participate.
+current shape. The sweep finds the earliest contact within the physics
+step. Neighbouring coverage samples estimate the surface normal. Relative
+velocity across the rim sets compression, and velocity along it sets slip.
+
+Absorption is a local approximation of surface tension. The neck widens
+as the droplet flattens. Larger droplets drain more slowly. The foot of
+the neck tracks the animated rim. During a join, a live WebGPU pass shades
+the hull and droplets as one continuous surface. Highlights follow the
+changing curvature as two small crests travel along the lip and decay.
+A shared scratch texture and upload buffer handle successive hulls.
+Canvas uses the same timing and slip with a curved gradient meniscus.
+
+The first hull touched reserves the drop's area once. Visible growth
+follows the transfer, capped at 11.5% on each axis. Equation text, answers,
+score and shields are unaffected by absorption. Shots in flight and spray
+from the player's shield do not participate.
 
 Run `node --test test/rendering/venture_{drops,fracture,fusion}.test.cjs` for these checks.
 
-The mercury shield uses a small WebGPU quad around the player. Ripples,
-reflections and orbiting droplets follow the game clock. Incoming shots strike
-the rim and send a ripple across it. Shield gains thicken the ring, and it
-fades near passing equations. Canvas uses the same clock and hit direction
-with a silver gradient. An incoming shot throws a spray of mercury back off the rim.
-These effects do not change hit timing, damage or targeting.
+The mercury ring around the player indicates special weapon readiness.
+It uses the same checks as the buttons. Twin Arc requires two targetable
+enemies and two shields. It lights the ring blue with two beads on the
+left. With three targetable enemies and three shields, Nova adds violet
+to the right half with three beads. With neither weapon available, only
+the ship is drawn. The ring can pass behind a nearby equation.
+
+Shots and harmless debris touch the ring at 36 pixels or approach the ship
+at 16 pixels while the ring is off. The hit splash stays at the contact
+radius even if the resulting damage switches the ring off. Damage, hit
+timing and targeting are independent of ring visibility.
 
 With a production build served locally, run
 `EUCLID_URL=http://127.0.0.1:8132/ node test/rendering/venture_combat.browser.mjs`
 using Playwright and Chrome with WebGPU. The test checks the ship, shield, animated hulls, droplet trails and impact spray,
-absorption, pausing in flight, damage and score timing on desktop and emulated mobile,
+absorption, weapon readiness colours, pausing in flight, damage and score timing on desktop and emulated mobile,
 including mobile with WebGPU disabled.
 
 Weapon-name captions are omitted under enemy ships. Stacks start at wave 4 and remain one moving target: solve the lower equation first, then apply the upper
@@ -162,9 +177,9 @@ waves. A wave completed without wrong answers or damage restores one shield
 unless that wave already granted a streak shield. Wave rewards are checked once.
 At the cap, shields are never banked. The HUD shows shield charge, and restoration
 has a message and rising audio cue. Replay resets reward progress.
-Shield restoration also triggers a 2.2-second constellation animation: inward
-sparks assemble a glowing six-sided shell around the ship, rings expand outward,
-and a +1 SHIELD callout identifies the reward. The overlay is drawn on the Quil
+Shield restoration also triggers a 2.2-second constellation animation.
+Sparks gather at the player, and a +1 SHIELD callout identifies the reward.
+A six-sided highlight appears only if a special is available. The overlay is drawn on the Quil
 canvas with either combat renderer. It freezes while gameplay is suspended,
 expires during play, and resets on a new flight; a full shield bank triggers no
 restoration animation.

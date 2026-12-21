@@ -18,6 +18,7 @@ async function combat(mobile, gpu) {
     window.hullFrames=new Set();
     window.dropFrames=new Map();
     window.shaderDrops=0;
+    window.fusionFrames=new Set();
     window.hullSizes=new Map();
     // Look at hull scale separately from the equation, which stays 18px.
     let hullHeight=1;
@@ -27,6 +28,11 @@ async function combat(mobile, gpu) {
       return rounded.apply(this,args);
     };
     proto.drawImage=function(source,...args) {
+      if (source instanceof HTMLCanvasElement && source.width===480 && source.height===256 &&
+          this.canvas.isConnected) {
+        hullHeight=this.getTransform().d;
+        window.fusionFrames.add(hullHeight);
+      }
       if (source instanceof HTMLCanvasElement && source.width===1152 && source.height===2016) {
         if(args[1]>=1728)window.shaderDrops++;
         else if(this.canvas.isConnected) {
@@ -68,7 +74,7 @@ async function combat(mobile, gpu) {
   await page.locator('#venture-pause[aria-label="Start"]').click();
   await page.locator('#venture-pause[aria-label="Pause"]').waitFor();
   await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
-  await page.clock.runFor(5400);
+
 
   // Sample the shield annulus outside the ship, excluding text and keypad.
   const clip = {x:viewport.width/2-50, y:viewport.height-(mobile?130:125)-50, width:100, height:100};
@@ -81,15 +87,35 @@ async function combat(mobile, gpu) {
       const ctx = new OffscreenCanvas(100,100).getContext('2d');
       ctx.drawImage(img,0,0);
       const pixels = ctx.getImageData(0,0,100,100).data;
-      let ring = 0, hull = 0;
+      let ring = 0, hull = 0, blue=0, violet=0;
       for (let i=0; i<10000; i++) {
         const r = Math.hypot(i%100-50, Math.floor(i/100)-50);
-        if (r>29 && r<46 && pixels[4*i+1]>175) ring++;
+        if (r>29 && r<46) {
+          const red=pixels[4*i], green=pixels[4*i+1], b=pixels[4*i+2];
+          if(b>160)ring++;
+          if(b>160 && b>red+65)blue++;
+          if(b>160 && red>green+45)violet++;
+        }
         if (r<22 && pixels[4*i]>100 && pixels[4*i+1]>145) hull++;
       }
-      return {ring, hull};
+      return {ring, hull, blue, violet};
     }, frame.toString('base64'));
   }
+  async function readiness(arc,nova) {
+    assert.equal(await page.locator('#venture-arc').isEnabled(),arc);
+    assert.equal(await page.locator('#venture-nova').isEnabled(),nova);
+    const pixels=await highlights();
+    assert.ok(pixels.hull>145,'player remains visible independently of the ring');
+    assert.equal(pixels.blue>90,arc,'blue mercury follows Twin Arc readiness');
+    assert.equal(pixels.violet>65,nova,'violet mercury follows Nova readiness');
+    if(!arc)assert.ok(pixels.ring<20,'no ring when specials cannot fire');
+  }
+  await page.clock.runFor(1800);
+  await readiness(false,false);
+  await page.clock.runFor(2800);
+  await readiness(true,false);
+  await page.clock.runFor(2900);
+  await readiness(true,true);
   const reflections = await page.evaluate(() => window.hullFrames.size);
   const peakDrops = () => page.evaluate(() => {
     const count=Math.max(0,...window.dropFrames.values());
@@ -97,9 +123,6 @@ async function combat(mobile, gpu) {
     return count;
   });
   assert.equal(reflections>10, gpu, 'WebGPU samples the moving metal finish');
-  const ship = await highlights();
-  assert.ok(ship.hull > 160, 'mercury hull visible inside the shield');
-  assert.ok(ship.ring > 150, 'silver shield visible between shots');
   const [a, op, b] = (await page.evaluate(() => window.firstEquation)).split(' ');
   const answer = {'+':Number(a)+Number(b), '−':a-b, '×':a*b, '/':a/b}[op];
   const travel = {'+':550, '−':220, '×':650, '/':750}[op];
@@ -120,6 +143,7 @@ async function combat(mobile, gpu) {
   assert.equal(await shields.textContent(), '◆2');
   assert.ok(await peakDrops()>=20,'shield returns a spray at contact');
   await page.clock.runFor(600);
+  await readiness(true,false);
   await peakDrops();
   const neighbour=await page.evaluate(()=>[...window.hullSizes.keys()][1]);
   await page.keyboard.type(String(answer));
@@ -141,6 +165,9 @@ async function combat(mobile, gpu) {
   assert.equal(await peakDrops(),0,'the spray fully clears');
   if(mobile) {
     const size=await page.evaluate(name=>window.hullSizes.get(name),neighbour);
+    const stages=await page.evaluate(()=>window.fusionFrames.size);
+    if(gpu)assert.ok(stages>3,'the live mercury surface grows across multiple frames');
+    else assert.equal(stages,0);
     assert.ok(size>1 && size<=1.116,'survivor retains a bounded amount of mercury');
     assert.equal(await score.textContent(),'★110');
     assert.equal(await shields.textContent(),'◆2');
@@ -149,6 +176,12 @@ async function combat(mobile, gpu) {
     await page.keyboard.press('Enter');
     await page.clock.runFor(270);
     assert.equal(await score.textContent(),'★230','absorbing ship still takes its original answer');
+    await page.clock.runFor(1800);
+    await readiness(true,false);
+    await page.keyboard.press('q');
+    await page.clock.runFor(1200);
+    assert.equal(await shields.textContent(),'◆1');
+    await readiness(false,false);
   }
   assert.equal(await layer.isVisible(), gpu);
   assert.deepEqual(errors, []);

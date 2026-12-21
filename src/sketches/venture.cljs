@@ -97,6 +97,8 @@
    #venture-specials[hidden]{display:none}
    #venture-specials button{flex:1;min-width:0;min-height:40px;padding:3px;font-size:10px;white-space:nowrap;background:#152b3dd9;border-color:#aac8ff80;color:#d4e5ff}
    #venture-specials .nova{background:#35203cd9;border-color:#efa9ff80;color:#f8d6ff}
+   #venture-specials .arc:enabled{color:#d2f1ff;border-color:#61baff;box-shadow:inset 0 0 12px #238cff38}
+   #venture-specials .nova:enabled{color:#f8dfff;border-color:#dc86ff;box-shadow:inset 0 0 12px #cc44ff38}
    #venture-specials button:disabled{opacity:.35;cursor:default}
    #venture-recovery{position:absolute;top:min(calc(50% + 55px),calc(100% - 126px - env(safe-area-inset-bottom)));left:50%;transform:translateX(-50%);width:min(280px,calc(100vw - 32px));display:grid;gap:8px;pointer-events:auto;text-align:center}
    #venture-recovery[hidden]{display:none}
@@ -166,8 +168,8 @@
         (set! (.-hidden specials) true)
         (.setAttribute specials "role" "group")
         (.setAttribute specials "aria-label" "Shield-powered special weapons")
-        (doseq [[action label description] [["arc" "ARC 1◆" "Twin Arc: destroy two random enemies. Costs one shield; requires two shields."]
-                                            ["nova" "NOVA 2◆" "Nova Strike: destroy three random enemies. Costs two shields; requires three shields."]]]
+        (doseq [[action label description] [["arc" "ARC 1◆" "Twin Arc costs one shield. The blue ring appears with two targets and at least two shields."]
+                                            ["nova" "NOVA 2◆" "Nova Strike costs two shields. The violet arc appears with three targets and at least three shields."]]]
           (let [button (menu/element "button" action label)]
             (set! (.-id button) (str "venture-" action))
             (set! (.-type button) "button")
@@ -520,6 +522,14 @@
          (> (:shields state) cost)
          (>= (count (available-enemies state)) targets))))
 
+(defn weapon-ring [state]
+  ;; Nova always satisfies the lower Twin Arc requirements as well.
+  (cond (special-ready? state "nova") 2
+        (special-ready? state "arc") 1
+        :else 0))
+
+(defn contact-radius [state] (if (pos? (weapon-ring state)) 36 16))
+
 (defn fire-special [state key]
   (if-not (special-ready? state key) state
     (let [{:keys [cost targets name]} (get special-weapons key)
@@ -573,7 +583,7 @@
     {:impacts impacts
      :effects (->> effects
                    (map #(if (and (= :incoming (:kind %)) (>= (:age %) (:duration %)))
-                           (assoc % :kind :ship-hit :age (- (:age %) (:duration %))) %))
+                           (assoc % :kind :ship-hit :impact-radius (contact-radius state) :age (- (:age %) (:duration %))) %))
                    (filter #(< (:age %) (if (= :hit (:kind %)) (+ (:duration %) 1.22)
                                            (if (= :incoming (:kind %)) (:duration %) 1.1)))) vec)}))
 
@@ -917,36 +927,33 @@
         (draw-single-enemy state hull targeted?)
         (q/pop-matrix)))))
 
-(def shield-radius 36)
+(defn over-player? [state]
+  ;; Composite below passing equations so readiness remains visible
+  ;; without covering a ship in the same lane.
+  (let [x (ship-x state) y (ship-y state)]
+    (some (fn [enemy]
+            (let [bottom (enemy-y state enemy)
+                  top (- bottom (* stack-spacing (count (stack-steps enemy))))]
+              (and (< (Math/abs (- x (lane-x state (:lane enemy)))) 124)
+                   (<= (- top 84) y (+ bottom 84)))))
+          (:enemies state))))
 
 (defn shield-settings [state kick]
   (when (and (= :playing (:mode state)) (not (:menu-visible? state)) (not (:audio-open? state)))
-    (let [x (ship-x state) y (ship-y state)
-          impact (last (filter #(= :ship-hit (:kind %)) (:effects state)))
-          angle (aim-angle state impact)
-          ;; The GPU layer sits above Quil. Fade out before a passing
-          ;; cockpit or any part of a stack can cross the shield.
-          clearance (reduce (fn [gap enemy]
-                              (let [ex (lane-x state (:lane enemy))
-                                    bottom (enemy-y state enemy)
-                                    top (- bottom (* stack-spacing (count (stack-steps enemy))))]
-                                (min gap (max (- (Math/abs (- x ex)) 70)
-                                              (- top y 32) (- y bottom 32)))))
-                            100 (:enemies state))
-          opacity (max 0 (min 1 (/ (- clearance 46) 22)))]
-      (when (pos? opacity)
-        #js [(/ (:flash state) 0.35) (min 1 (:shield-bloom state))
-             x y (:clock state) opacity (Math/sin angle) (- (Math/cos angle))
-             (:ship-angle state) kick]))))
+    (let [impact (last (filter #(= :ship-hit (:kind %)) (:effects state)))
+          angle (aim-angle state impact)]
+      #js [(/ (:flash state) 0.35) (min 1 (:shield-bloom state))
+           (ship-x state) (ship-y state) (:clock state) (weapon-ring state)
+           (Math/sin angle) (- (Math/cos angle)) (:ship-angle state) kick])))
 
 (defn effect-points [state {:keys [lane kind y-offset] :as effect}]
   (let [ex (lane-x state lane) ey (+ (enemy-y state effect) (or y-offset 0))
         x (ship-x state) y (ship-y state)
         angle (aim-angle state effect)
-        ;; Keep the firing point at the nose. Incoming fire stops at the
-        ;; shield rim, or halfway to the ship for point-blank attacks.
+        ;; Anchor the splash where the shot landed, even if losing a shield
+        ;; removes the ring while the spray is still visible.
         player? (= kind :hit)
-        radius (if player? 24 (min shield-radius (* 0.5 (Math/hypot (- ex x) (- ey y)))))
+        radius (if player? 24 (min (or (:impact-radius effect) (contact-radius state)) (* 0.5 (Math/hypot (- ex x) (- ey y)))))
         endpoint [(+ x (* radius (Math/sin angle))) (- y (* radius (Math/cos angle)))]]
     (if player? [endpoint [ex ey]] [[ex ey] endpoint])))
 
@@ -986,7 +993,7 @@
             capture (fusion/collector (:mercury-targets state) wreck sx sy tx ty
                                       (:power effect 1) elapsed dt (liquid-color effect))]
         (assoc effect :wreck (fracture/advance wreck elapsed (- (ship-x state) tx)
-                                              (- (ship-y state) ty) shield-radius capture)))
+                                              (- (ship-y state) ty) (contact-radius state) capture)))
       effect)))
 
 (defn draw-wreckage [state]
@@ -1007,13 +1014,14 @@
         effects (if hidden? [] (:effects state))
         kick (recoil state)
         shield (shield-settings state kick)
-        rendered? (gpu/draw (:gpu state) (:width state) (:height state) shield)]
+        above (when-not (over-player? state) shield)
+        rendered? (gpu/draw (:gpu state) (:width state) (:height state) above)]
     (when-not hidden? (draw-wreckage state))
     ;; When an equation passes over the player, draw the ship below it.
-    (when-not (and rendered? shield)
+    (when-not (and rendered? above)
+      (when shield (gpu/drawShield (:context state) shield))
       (gpu/drawShip (:context state) (ship-x state) (ship-y state) (:ship-angle state) kick (:clock state)))
     (doseq [enemy (:enemies state)] (draw-enemy state enemy false))
-    (when (and shield (not rendered?)) (gpu/drawShield (:context state) shield))
     (draw-drops state effects)))
 
 (defn draw-shield-gain [state]
@@ -1022,15 +1030,15 @@
     (let [age (- 2.2 (:shield-bloom state))
           fade (min 1 (/ (:shield-bloom state) 0.65))
           gather (min 1 (/ age 0.65))
-          burst (max 0 (- age 0.5))
+          ready? (pos? (weapon-ring state))
           x (ship-x state) y (ship-y state)
           pulse (+ 0.7 (* 0.3 (Math/sin (* age 11))))]
-      ;; A constellation collapses inward, assembling the protective shell.
+      ;; Collect the reward at the ship when no special is available.
       (q/no-stroke)
       (q/fill 110 255 222 (* 25 fade pulse)) (q/ellipse x y 122 122)
       (doseq [i (range 24)]
         (let [angle (+ (* i 2.39996) (* age 0.65))
-              radius (+ 40 (* 130 (Math/pow (- 1 gather) 2)))
+              radius (+ (if ready? 40 10) (* 130 (Math/pow (- 1 gather) 2)))
               px (+ x (* radius (Math/cos angle)))
               py (+ y (* radius (Math/sin angle)))]
           (q/stroke 140 255 229 (* 180 fade)) (q/stroke-weight 1)
@@ -1038,9 +1046,9 @@
                            (+ py (* 8 (- 1 gather) (Math/sin angle))))
           (q/no-stroke) (q/fill 221 255 242 (* 240 fade))
           (q/ellipse px py 3 3)))
-      ;; Six luminous plates lock into a hexagonal shield.
+      ;; A reward must never suggest a weapon has become ready on its own.
       (q/no-fill)
-      (doseq [i (range 6)]
+      (doseq [i (range (if ready? 6 0))]
         (let [a (+ (- (/ Math/PI 2)) (* i (/ Math/PI 3)))
               b (+ a (/ Math/PI 3))
               r (+ 39 (* 18 (- 1 gather)))
@@ -1050,11 +1058,6 @@
           (q/line ax ay bx by)
           (q/stroke 189 255 233 (* 230 fade pulse)) (q/stroke-weight 2)
           (q/line ax ay (+ ax (* gather (- bx ax))) (+ ay (* gather (- by ay))))))
-      (when (pos? burst)
-        (doseq [i (range 2)]
-          (let [r (+ 42 (* burst (+ 42 (* i 20))))]
-            (q/stroke 118 255 226 (* 100 fade (Math/exp (* -2 burst))))
-            (q/stroke-weight 1) (q/ellipse x y (* 2 r) (* 2 r)))))
       ;; Keep the gain announcement near the ship, clear of the touch pads.
       (q/no-stroke) (q/text-align :center :center)
       (q/text-size (if (= (:shield-reason state) "PERFECT WAVE") 18 22)) (q/fill 198 255 228 (* 255 fade))
