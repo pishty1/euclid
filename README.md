@@ -23,7 +23,7 @@ The app supports hot-reloading, so changes to your code will appear instantly.
 
 ### Sharing sketches
 
-[Add Venture](https://pishty.uk/apps/euclid/add-venture/) and the other sketches open in the same JavaScript app. Copy the address after choosing a sketch or copy its menu link. Back and Forward switch sketches in the current document. The root opens Cellular Origins.
+[Add Venture](https://pishty.uk/apps/euclid/add-venture/) and the other sketches open in the same JavaScript app. Copy the address after choosing a sketch or copy its menu link. Back and Forward switch sketches in the current document. The root opens Add Venture.
 
 The release packager reads `src/routes.js` and generates a small HTML entry for each slug. Each has its own canonical URL and preview metadata and loads the same fingerprinted JavaScript. For a new public route, also update the restricted receiver's path list and tests in the pishty.uk operations repo before publishing. The development server uses `?sketch=add-venture` and the other slugs.
 

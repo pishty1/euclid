@@ -1,6 +1,6 @@
 (ns manifest
-  (:require [sketches.flow]
+  (:require [sketches.venture]
+            [sketches.flow]
             [sketches.cross]
-            [sketches.venture]
             [sketches.figget]
             [sketches.euclid]))

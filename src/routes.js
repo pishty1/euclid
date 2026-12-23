@@ -1,9 +1,9 @@
 // One registry for both the release packager and the running sketch menu.
 // Public paths stay stable if the sketch registration order changes.
 const pages = [
+  ['add-venture', 'Add Venture', 'Solve arithmetic to fire your mercury ship. Collect droplets and unleash Twin Arc and Nova.'],
   ['cellular-origins', 'Cellular Origins', 'Follow evolving cells, kin colonies and microbial pressure.'],
   ['emergence-garden', 'Emergence Garden', 'Change local cell rules and discover living patterns.'],
-  ['add-venture', 'Add Venture', 'Solve arithmetic to fire your mercury ship. Collect droplets and unleash Twin Arc and Nova.'],
   ['figget-a-balls', 'Figget-A-Balls', 'Survive among evolving learners. Gather, build and watch rival lineages adapt.'],
   ['geometry', 'Euclid', 'Explore living proofs, compass roses and draggable geometry.']
 ].map(([slug,name,description])=>({slug,name,description}));

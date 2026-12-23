@@ -19,12 +19,13 @@ async function check(mobile) {
   };
   const bundle = () => page.locator('script[src*="js/main-"]').evaluate(el=>el.src);
   assert.equal((await page.goto(root)).status(), 200);
-  await page.waitForSelector('body[data-sketch="Cellular Origins"]');
+  await page.waitForSelector('body[data-sketch="Add Venture"]');
   const script = await bundle();
   await page.evaluate(()=>{window.sameEuclid = true;});
-  for (const slug of ['add-venture','geometry']) {
+  for (const slug of ['cellular-origins','geometry']) {
     await page.click('#euclid-nav');
     assert.equal(await page.locator('a.sketch-card').count(),routes.pages.length);
+    assert.ok((await page.locator('a.sketch-card').first().getAttribute('href')).endsWith('/add-venture/'));
     await page.click('a.sketch-card[href$="/'+slug+'/"]');
     await active(routes.pages.find(p=>p.slug===slug).name);
     assert.equal(page.url(),root+slug+'/');
@@ -32,15 +33,15 @@ async function check(mobile) {
   await page.click('#euclid-nav');
   await page.click('.restart-sketch');
   await page.goBack();
-  await active('Add Venture');
+  await active('Cellular Origins');
   await page.goBack();
   assert.equal(page.url(),root);
-  await page.waitForSelector('body[data-sketch="Cellular Origins"]');
+  await page.waitForSelector('body[data-sketch="Add Venture"]');
   await page.goForward();
-  await active('Add Venture');
+  await active('Cellular Origins');
   assert.equal(await page.evaluate(()=>window.sameEuclid),true);
   await page.reload();
-  await active('Add Venture');
+  await active('Cellular Origins');
   for (const {slug,name} of routes.pages) {
     const response = await page.goto(root+slug+'/?utm_source=share');
     assert.equal(response.status(),200);
