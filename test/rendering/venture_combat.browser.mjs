@@ -232,7 +232,7 @@ async function combat(mobile, gpu, earn=false) {
   assert.ok(await peakDrops()>=18,'rebounding drops persist after impact');
   // The new wake changes the fracture silhouette. Fire on a crossing
   // instead of assuming a parcel is on the firing line at a fixed time.
-  let wait=mobile?650:1300;
+  let wait=mobile?300:1300;
   await page.clock.runFor(wait);
   await peakDrops();
   await page.clock.runFor(90);
@@ -252,7 +252,8 @@ async function combat(mobile, gpu, earn=false) {
         if(along<50 || along>length-75)continue;
         const frames=180*(along-24)/(length-45)/(now.time-prev.time);
         const aheadX=d.x-sx+(d.x-last.x)*frames, aheadY=d.y-sy+(d.y-last.y)*frames;
-        if(Math.abs(aheadX*uy-aheadY*ux)<d.r+1)return true;
+        // Allow 3px for the player shot, inside its narrowest cross section.
+        if(Math.abs(aheadX*uy-aheadY*ux)<d.r+3)return true;
       }
       return false;
     },neighbour);

@@ -116,3 +116,44 @@ test('shared fluid moves quiet hulls independently of frame rate and pause',()=>
   assert.deepEqual(a.world,snapshot);
   assert.notDeepEqual(a.hull.flow.height,voyage({seed:47}).hull.flow.height);
 });
+
+// Compare the limited displacement used by both renderers in game pixels.
+const offset=h=>5*Math.tanh(h/5);
+
+test('unstruck borders travel visibly over a second without jumping each frame',()=>{
+  for(const width of [390,1440]) {
+    const world=field(3913), hull=surface(), dt=1/60;
+    const low=new Float32Array(cells).fill(Infinity);
+    const high=new Float32Array(cells).fill(-Infinity);
+    let jump=0;
+    for(let frame=1;frame<=120;frame++) {
+      const t=frame*dt, y=90+t*48;
+      const h=target({},hull,2,82,1,width/2,y-48*dt,y,t,dt);
+      const before=hull.flow.height.slice();
+      simulate(world,t,width/2,730,36,[h],width,844);
+      if(frame<=60)continue;
+      hull.flow.height.forEach((v,i)=>{
+        const p=offset(v);
+        low[i]=Math.min(low[i],p);
+        high[i]=Math.max(high[i],p);
+        jump=Math.max(jump,Math.abs(p-offset(before[i])));
+      });
+    }
+    const spans=high.map((p,i)=>p-low[i]).sort();
+    assert.ok(spans[cells/2]>2,'median border travel exceeds two pixels');
+    assert.ok(jump<1.5,'motion stays smooth at 60 Hz');
+  }
+});
+
+test('a small merging drop dents the rim and sends a visible wave in both directions',()=>{
+  const f=create(0), top=3*cells/4;
+  strike(f,0,0,-20,3,180,0);
+  advance(f,0.05);
+  assert.ok(offset(f.height[top])<-3);
+  advance(f,0.25);
+  for(const direction of [-1,1]) {
+    const crest=Array.from({length:16},(_,i)=>offset(f.height[top+direction*(8+i)]));
+    assert.ok(Math.max(...crest)>1.4);
+  }
+  assert.ok(Math.abs(f.height.reduce((sum,h)=>sum+h,0))<0.001);
+});

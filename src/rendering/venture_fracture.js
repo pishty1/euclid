@@ -324,7 +324,7 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
       // The ring receives the opposite impulse at the point of rebound.
       // Physical contact remains independent of weapon readiness.
       const ring=world.ring??=fluid.create(t);
-      fluid.strike(ring,t,nx,ny,p.radius,bounce,slip,1);
+      fluid.strike(ring,t,nx,ny,p.radius,bounce,slip,{ratio:1,merge:false});
       const friction=Math.min(0.25*bounce,Math.max(-0.25*bounce,
         -slip/(1+p.mass*p.radius*p.radius/p.inertia)));
       p.vx+=nx*bounce-ny*friction; p.vy+=ny*bounce+nx*friction;

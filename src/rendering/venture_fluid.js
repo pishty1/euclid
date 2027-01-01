@@ -52,18 +52,24 @@ function advance(f,time) {
 // strike carries extra flow in the direction of the incident tangent.
 // The associated change in height is the divergence of this flux, so
 // waves redistribute the existing metal without creating extra volume.
-function strike(f,time,x,y,radius,normal,tangent,ratio=aspect) {
+function strike(f,time,x,y,radius,normal,tangent,{ratio=aspect,merge=true}={}) {
   advance(f,time);
   const centre=position(x,y,ratio);
-  const width=Math.min(7,1.35+radius*0.48)/dx;
+  // A merging drop opens a neck. Surface tension pulls the patch
+  // outwards as it drains, even on a slow approach. A rebound only
+  // transfers the incident momentum.
+  const neck=merge?radius/(radius+2):0;
+  const width=Math.min(merge?9:7,1.35+radius*0.48+5*neck)/dx;
   const load=radius*radius/(radius+2.8);
-  const push=load*(36+196*normal/(normal+155));
-  const slide=load*130*tangent/(150+Math.abs(tangent));
+  const impact=normal/(normal+155);
+  const push=load*(36+196*impact)+neck*(530+950*impact);
+  const slide=(load*130+neck*1100)*tangent/(150+Math.abs(tangent));
+  const limit=merge?1850:950;
   for(let i=Math.floor(centre-4*width);i<=centre+4*width;i++) {
     const z=(i+0.5-centre)/width;
     const impulse=(push*z+slide)*Math.exp(-0.5*z*z);
     const k=i&wrap;
-    f.flux[k]=Math.max(-950,Math.min(950,f.flux[k]+impulse));
+    f.flux[k]=Math.max(-limit,Math.min(limit,f.flux[k]+impulse));
   }
   f.active=true;
 }

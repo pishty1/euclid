@@ -16,8 +16,7 @@ function inflow(field,initial) {
   const radius=6+random(field)*17;
   const x=random(field)*(field.width+100)-50;
   const y=initial?random(field)*(field.height+120)-60:-60;
-  // Circulation divided by 2π. Randomness is confined to the initial
-  // fluid and incoming boundary, never the acceleration of a hull.
+  // Circulation divided by 2π.
   const spin=(random(field)<0.5?-1:1)*radius*(50+random(field)*78);
   return {x,y,core:radius*radius,spin,ambient:true};
 }
@@ -57,10 +56,16 @@ function advect(field,dt) {
 // Sample the moving boundary in world space. Normal stagnation pressure
 // pushes the leading edge in, fast tangential flow lowers local pressure.
 // The inertial term moves metal forwards when a ship brakes.
-function load(field,f,x,y,ax,ay,vy,dt) {
+function load(field,f,x,y,ax,ay,vy,dt,turbulent=false) {
   const pressure=f.load??=new Float32Array(fluid.cells);
   const accel=(vy-(f.vy??vy))/dt;
   f.vy=vy;
+  // Eddies smaller than a vortex core contribute fluctuating pressure.
+  // Use a separate stream so adding a hull cannot reseed the inflow.
+  if(turbulent && !f.eddies)f.eddies={
+    seed:field.seed^Math.imul(Math.round(x*13+y*31),0x9e3779b1),
+    stress:new Float32Array(samples), load:new Float32Array(samples)
+  };
   let meanX=0,meanY=0;
   for(let i=0;i<samples;i++) {
     const [c,s]=directions[i];
@@ -75,8 +80,26 @@ function load(field,f,x,y,ax,ay,vy,dt) {
     const len=Math.hypot(ay*c,ax*s);
     const nx=ay*c/len,ny=ax*s/len;
     const into=Math.min(0,u*nx+v*ny), along=v*nx-u*ny;
-    const dynamic=into*into-0.48*along*along;
+    // The incoming flow splits around a hull, increasing bow pressure.
+    const dynamic=(turbulent?2:1)*into*into-0.48*along*along;
     pressure[i*stride]=23800*Math.tanh((dynamic*4.5+accel*ay*s)/23800);
+    if(turbulent) {
+      // Correlate pressure over six pixels of relative travel. The
+      // variance stays constant across speeds, but the applied load
+      // vanishes at rest and saturates for very fast passes.
+      const {stress}=f.eddies;
+      const speed2=u*u+v*v, keep=Math.exp(-dt*Math.sqrt(speed2)/6);
+      stress[i]=keep*stress[i]+Math.sqrt(3*(1-keep*keep))*(2*random(f.eddies)-1);
+      // Stagnation at the bow leaves less energy for shear.
+      const shear=speed2-0.65*into*into;
+      f.eddies.load[i]=18600*shear/(speed2+169)*stress[i];
+    }
+  }
+  if(turbulent) {
+    // Each small eddy loads a patch, not a single point.
+    const {load}=f.eddies;
+    for(let i=0;i<samples;i++)
+      pressure[i*stride]+=(load[(i+samples-1)%samples]+2*load[i]+load[(i+1)%samples])/4;
   }
   // Interpolate to the capillary grid without introducing corner creases.
   for(let i=0;i<fluid.cells;i+=stride) {
@@ -113,7 +136,7 @@ function advance(field,targets,lag,dt) {
   for(const h of targets) {
     const vy=h.dt?h.dy/h.dt:0, y=h.y-lag*vy;
     const f=h.metal.flow, rx=46*h.sx, ry=21*h.sy;
-    const [u,v]=load(field,f,h.x,y,rx,ry,vy,dt);
+    const [u,v]=load(field,f,h.x,y,rx,ry,vy,dt,true);
     h.wakeU=u;h.wakeV=v;
   }
   // New vortices affect all neighbours on the next step regardless of order.
