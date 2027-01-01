@@ -1,11 +1,12 @@
 // Transparent combat layer. Quil composites the other mercury shapes and text.
 const silver=require('./venture_silver.js');
+const {cells}=require('./venture_fluid.js');
 const armour=require('./venture_armour.js');
 // Three samples per game pixel along each axis, only over the ship
 // and ring. This also keeps the metal legible on high-density displays.
 const patch=112, samples=3;
 const shader=`
-struct Settings { viewport: vec2f, hit: f32, gain: f32, shield: vec4f, impact: vec2f, motion: vec2f }
+struct Settings { viewport: vec2f, hit: f32, gain: f32, shield: vec4f, impact: vec2f, motion: vec2f, rim:array<vec4f,${cells/4}> }
 @group(0) @binding(0) var<uniform> settings: Settings;
 struct Vertex { @builtin(position) position: vec4f, @location(0) uv: vec2f,
  @location(1) info: vec4f, @location(2) extra: vec2f }
@@ -40,7 +41,11 @@ ${silver}
  let nova=v.info.y>1.5;
  let wave=sin(3.*a-2.3*t)+0.65*sin(5.*a+1.6*t);
  let ripple=hit*cos(8.*dot(p/r,v.extra)-22.*(1.-hit));
- let radius=36.+1.4*wave+3.2*ripple+2.*gain;
+ let u=a*${cells}./6.2831853+${cells}.;
+ let i=u32(u)%${cells}u;
+ let j=(i+1u)%${cells}u;
+ let surface=mix(settings.rim[i/4u][i%4u],settings.rim[j/4u][j%4u],fract(u));
+ let radius=36.+0.9*wave+3.2*ripple+2.*gain+4.*tanh(surface/4.);
  let width=3.5+1.25*sin(2.*a+t)+0.65*wave+gain;
  var d=abs(r-radius)-width;
  // Left and right match the controls. Two beads for Arc, three for Nova.
@@ -179,7 +184,7 @@ function create(host,overlay){
      .catch(()=>{r.armour=null;});
    const module=device.createShaderModule({code:shader});const info=await module.getCompilationInfo();
    if(info.messages.some(m=>m.type==='error'))throw Error('Invalid shader');
-   const layout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:'uniform'}}]});
+   const layout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
    const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
    const blend={color:{srcFactor:'src-alpha',dstFactor:'one',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};
    const pipeline=(vertex,fragment)=>device.createRenderPipelineAsync({layout:pipelineLayout,vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format,blend}]},primitive:{topology:'triangle-list'}});
@@ -187,12 +192,12 @@ function create(host,overlay){
      pipeline('shieldVertex','mercury'),pipeline('shipVertex','shipMetal')
    ]);
    if(r.stopped)return;
-   r.settings=new Float32Array(12);
+   r.settings=new Float32Array(12+cells);
    r.uniform=device.createBuffer({size:r.settings.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
    r.group=device.createBindGroup({layout,entries:[{binding:0,resource:{buffer:r.uniform}}]});r.ready=true;r.label='WebGPU';
  }catch(_){dispose(r);}})();return r;
 }
-function draw(r,shield){
+function draw(r,shield,wave){
  if(!r || !r.ready || r.stopped)return false;
  try{
    if(!r.canvas.isConnected){dispose(r);return false;}
@@ -205,6 +210,7 @@ function draw(r,shield){
        r.x=x;r.y=y;
      }
      r.settings.set(shield,2);
+     if(wave)r.settings.set(wave,12);else r.settings.fill(0,12);
      r.settings[4]=r.settings[5]=patch/2;
    }
    const device=r.device;device.queue.writeBuffer(r.uniform,0,r.settings);
@@ -219,7 +225,7 @@ function draw(r,shield){
 }
 // Keep the same game-time ripples on the Canvas path, with a gradient
 // standing in for per-pixel reflections.
-function drawShield(ctx, [hit,gain,x,y,time,level,ix,iy]){
+function drawShield(ctx, [hit,gain,x,y,time,level,ix,iy],surface){
  if(!level)return;
  ctx.save();
  ctx.translate(x,y);
@@ -235,11 +241,11 @@ function drawShield(ctx, [hit,gain,x,y,time,level,ix,iy]){
  silver.addColorStop(0.78,'#ffffff');
  silver.addColorStop(1,'#427687');
  ctx.beginPath();
- for(let i=0;i<96;i++){
-   const a=i*Math.PI/48, dx=Math.cos(a), dy=Math.sin(a);
+ for(let i=0;i<cells;i++){
+   const a=i*2*Math.PI/cells, dx=Math.cos(a), dy=Math.sin(a);
    const wave=Math.sin(3*a-2.3*time)+0.65*Math.sin(5*a+1.6*time);
    const ripple=hit*Math.cos(8*(dx*ix+dy*iy)-22*(1-hit));
-   const radius=36+1.4*wave+3.2*ripple+2*gain;
+   const radius=36+0.9*wave+3.2*ripple+2*gain+4*Math.tanh((surface?.[i]||0)/4);
    ctx.lineTo(dx*radius,dy*radius);
  }
  ctx.closePath();

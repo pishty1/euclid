@@ -21,6 +21,7 @@ async function combat(mobile, gpu, earn=false) {
     window.visible=new Map();
     window.shaderDrops=0;
     window.fusionFrames=new Set();
+    window.wetFrames=new Set();
     window.hullSizes=new Map();
     // Look at hull scale separately from the equation, which stays 18px.
     let hullHeight=1;
@@ -30,6 +31,11 @@ async function combat(mobile, gpu, earn=false) {
       return rounded.apply(this,args);
     };
     proto.drawImage=function(source,...args) {
+      if(source instanceof HTMLCanvasElement && source.width===144 && source.height===72 &&
+         this.canvas.isConnected) {
+        hullHeight=this.getTransform().d;
+        window.wetFrames.add(hullHeight);
+      }
       if (source instanceof HTMLCanvasElement && source.width===480 && source.height===256 &&
           this.canvas.isConnected) {
         hullHeight=this.getTransform().d;
@@ -226,7 +232,10 @@ async function combat(mobile, gpu, earn=false) {
     const size=await page.evaluate(name=>window.hullSizes.get(name),neighbour);
     const stages=await page.evaluate(()=>window.fusionFrames.size);
     if(gpu)assert.ok(stages>3,'the live mercury surface grows across multiple frames');
-    else assert.equal(stages,0);
+    else {
+      assert.equal(stages,0);
+      assert.ok(await page.evaluate(()=>window.wetFrames.size>3),'Canvas follows the simulated rim');
+    }
     assert.ok(size>1 && size<=1.401,'survivor retains a bounded amount of mercury');
     assert.equal(await score.textContent(),'★110');
     assert.equal(await shields.textContent(),'◆2');

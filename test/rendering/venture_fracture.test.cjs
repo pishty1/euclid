@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {fracture, advance, field, spill, resize} = require('../../src/rendering/venture_fracture.js');
+const {fracture, advance, field, spill, resize, shieldWave} = require('../../src/rendering/venture_fracture.js');
 
 function hull() {
   const width=128, height=64, data=new Uint8ClampedArray(width*height*4);
@@ -181,4 +181,19 @@ test('repeated blasts leave the playfield even without an enemy collecting them'
   }
   advance(world,world.time+9,610,930,36,[],1220,1055);
   assert.equal(world.bodies.length,0);
+});
+
+test('a shield rebound launches a local wave which settles after debris exits',()=>{
+  const world=field();
+  world.bodies.push({x:0,y:-42,radius:6,drag:0.98,mass:40,inertia:720,vx:0,vy:250,angle:0,spin:0});
+  assert.equal(shieldWave(world),null);
+  advance(world,0.05,0,0,36);
+  const h=shieldWave(world);
+  assert.ok(h[h.length*3/4]<-1);
+  assert.ok(Math.abs(h[h.length/4])<0.01);
+  world.bodies.length=0;
+  advance(world,0.16,0,0,36);
+  assert.ok(shieldWave(world));
+  advance(world,6,0,0,36);
+  assert.equal(shieldWave(world),null);
 });

@@ -69,23 +69,23 @@ test('the contact motion settles and growth is bounded and local to each hull',(
 });
 
 // Flat lip with an upward normal and motion in the screen plane.
-function impact(x0,y0,r,dt=1/60) {
-  const h=hull(0,0);
+function impact(x0,y0,r,dt=1/60,h=hull(0,0)) {
   h.mask=()=>({width:31,height:21,alpha:Uint8Array.from({length:31*21},(_,i)=>i>=31*10?255:0)});
   assert.ok(absorb([h],x0,y0,0,0,r,0,dt,'#4080ff'));
   return h.metal.joins[0];
 }
 
 test('contact time is substep accurate and local momentum drives the neck',()=>{
-  const j=impact(0,-10,4);
+  const fast=hull(0,0), gentle=hull(0,0);
+  const j=impact(0,-10,4,1/60,fast);
   assert.ok(Math.abs(j.time-(1-0.4/60))<1e-9);
   assert.equal(j.ny,-1);
   const hard=profile(j,j.time+j.duration/4);
-  const soft=impact(0,-10,4,0.2);
+  const soft=impact(0,-10,4,0.2,gentle);
   const slow=profile(soft,soft.time+soft.duration/4);
   assert.ok(hard.spread>slow.spread);
   assert.ok(hard.thickness<slow.thickness);
-  assert.ok(hard.strength>slow.strength);
+  assert.ok(Math.max(...fast.metal.flow.flux)>Math.max(...gentle.metal.flow.flux));
   assert.equal(hard.x,0);
 });
 
@@ -105,11 +105,11 @@ test('the wet patch broadens, drains and settles on the game clock',()=>{
   assert.ok(mid.bridge>start.bridge && mid.lift<start.lift);
   assert.ok(mid.spread>start.spread && mid.thickness<start.thickness);
   assert.deepEqual(profile(j,j.time+j.duration/3),mid);
-  const end=profile(j,j.time+j.duration+0.01);
-  assert.equal(end.thickness,0);
-  assert.equal(end.tint,0);
-  assert.ok(end.travel>mid.travel && end.strength<mid.strength);
-  assert.equal(profile(j,j.time+j.duration+0.25),undefined);
+  for(const u of [0.01,0.3,0.6,0.95]) {
+    const p=profile(j,j.time+j.duration*u);
+    assert.ok(Math.abs(p.spread*p.thickness-j.radius**2*(1-u*u*(3-2*u)))<1e-6);
+  }
+  assert.equal(profile(j,j.time+j.duration+0.01),undefined);
 });
 
 test('a sliding contact stays rooted to the nearest moving edge',()=>{
@@ -141,4 +141,26 @@ test('swollen hulls keep surplus mass and break into drops of the right total vo
   const pieces=fracture(image,14,0,-1,40,1,volume(h.metal)).bodies;
   const actual=pieces.reduce((sum,p)=>sum+Math.PI*(p.radius/contraction)**2,0);
   assert.ok(Math.abs(actual-total)<1e-8);
+});
+
+test('a following drop can hit exposed liquid above a solid hull',()=>{
+  const h=hull(0,0);
+  const width=145,height=73;
+  const alpha=Uint8Array.from({length:width*height},(_,i)=>Math.floor(i/width)>=17?255:0);
+  const before=alpha.slice();
+  h.mask=()=>({width,height,alpha});
+  assert.equal(absorb([h],0,-35,0,-29,2,0,1/120),false);
+  assert.ok(absorb([h],0,-40,0,-23,7,0,1/120));
+  h.time+=1/120;
+  assert.ok(absorb([h],0,-35,0,-29,2,0,1/120));
+  assert.equal(h.metal.joins.length,2);
+  assert.equal(h.metal.area,Math.PI*49+Math.PI*4);
+  assert.deepEqual(alpha,before,'other enemies can reuse the original mask');
+});
+
+test('a draining bead turns to follow the surface below it',()=>{
+  const alpha=Uint8Array.from({length:41*31},(_,i)=>i>=41*15?255:0);
+  const cap={x:0,y:0,nx:0.8,ny:-0.6,spread:6,thickness:3,tint:0.5};
+  followEdge(cap,{width:41,height:31,alpha},1);
+  assert.ok(Math.abs(cap.nx)<0.01 && cap.ny< -0.99);
 });

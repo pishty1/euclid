@@ -1026,11 +1026,12 @@
         kick (recoil state)
         shield (shield-settings state kick)
         above (when-not (over-player? state) shield)
-        rendered? (gpu/draw (:gpu state) above)]
+        wave (fracture/shieldWave (:mercury state))
+        rendered? (gpu/draw (:gpu state) above wave)]
     (when-not hidden? (fracture/draw (:context state) (:gpu state) (:mercury state)))
     ;; When an equation passes over the player, draw the ship below it.
     (when-not (and rendered? above)
-      (when shield (gpu/drawShield (:context state) shield))
+      (when shield (gpu/drawShield (:context state) shield wave))
       (gpu/drawShip (:context state) (ship-x state) (ship-y state) (:ship-angle state) kick (:clock state)))
     (doseq [enemy (:enemies state)] (draw-enemy state enemy false))
     (draw-drops state effects)))

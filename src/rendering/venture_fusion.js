@@ -1,6 +1,7 @@
 // Each level of a formation owns its liquid. Joins use local coordinates
 // so the captured bead stays attached as the recipient moves or resizes.
 const armour=require('./venture_armour.js');
+const fluid=require('./venture_fluid.js');
 const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
 const smooth=t=>t*t*(3-2*t);
 function rgb(colour) {
@@ -40,6 +41,39 @@ function target(renderer,metal,kind,width,id,x,oldY,y,time,dt) {
           mask:()=>armour.mask(renderer,kind,time,id)};
 }
 
+// Reuse one deformed mask for all approaching drops in a physics tick.
+// Never write into the shared rest mask. A second drop can land on the
+// exposed cap of a previous one, before it finishes draining.
+function wetMask(h,time) {
+  const base=h.mask();
+  const f=fluid.advance(h.metal.flow,time);
+  if(!f)return base;
+  if(h.wet?.tick===f.tick && h.wet.count===h.metal.joins.length)return h.wet;
+  const {width,height}=base;
+  const alpha=h.metal.coverage??=new Uint8ClampedArray(width*height);
+  fluid.warp(f,width,height,base.alpha,alpha,1);
+  const wet={width,height,alpha,tick:f.tick,count:h.metal.joins.length};
+  const scale=h.sx/h.sy;
+  const caps=[];
+  for(const j of h.metal.joins) {
+    const cap=profile(j,time);
+    if(!cap || cap.thickness<0.5)continue;
+    followEdge(cap,wet,scale);
+    caps.push(cap);
+  }
+  for(const {x,y,nx,ny,lift,spread,thickness} of caps) {
+    const cx=(width-1)/2+(x+nx*lift)/scale, cy=(height-1)/2+y+ny*lift;
+    for(let row=Math.max(0,Math.ceil(cy-spread));row<=Math.min(height-1,cy+spread);row++) {
+      for(let col=Math.max(0,Math.ceil(cx-spread/scale));col<=Math.min(width-1,cx+spread/scale);col++) {
+        const dx=(col-cx)*scale, dy=row-cy;
+        if(((dy*nx-dx*ny)/spread)**2+((dx*nx+dy*ny)/thickness)**2<=1)
+          alpha[row*width+col]=255;
+      }
+    }
+  }
+  return h.wet=wet;
+}
+
 // Sweep against the moving silhouette, using radius in screen pixels.
 // Only request the cached mask after the short segment reaches the hull.
 function contact(h,x0,y0,x1,y1,r,lag,step) {
@@ -48,7 +82,7 @@ function contact(h,x0,y0,x1,y1,r,lag,step) {
   const dx=x1-x0, dy=y1-y0-movement*step;
   if(Math.abs(localX)>72*h.sx+r+Math.abs(dx) ||
      Math.abs(localY)>36*h.sy+r+Math.abs(dy))return;
-  const {width,height,alpha}=h.mask();
+  const {width,height,alpha}=wetMask(h,h.time-lag-step);
   // Find the earliest crossing of a covered pixel, avoiding both tunnelling
   // and the row-order bias of using the first overlapping pixel as a normal.
   const xScale=h.sx, yScale=h.sy, cx=width/2-0.5, cy=height/2-0.5;
@@ -115,30 +149,34 @@ function absorb(targets,x0,y0,x1,y1,r,lag,step,colour) {
   const duration=clamp(0.13+0.012*radius**1.5,0.15,0.49);
   const pressure=normal/(normal+170);
   const slip=clamp(tangent*0.062,-radius*1.4,radius*1.4);
-  metal.joins=metal.joins.filter(j=>time-j.time<j.duration+0.24);
-  metal.joins.push({x:first.x/recipient.sy-radius*nx,y:first.y/recipient.sy-radius*ny,
-    nx,ny,r,radius,duration,pressure,slip,colour:rgb(colour),time:time-lag-step*(1-first.u)});
+  const stamp=time-lag-step*(1-first.u);
+  const x=first.x/recipient.sy-radius*nx,y=first.y/recipient.sy-radius*ny;
+  const flow=metal.flow??=fluid.create(stamp);
+  fluid.strike(flow,stamp,x*recipient.sy/recipient.sx,y,radius,normal/recipient.sy,tangent/recipient.sy);
+  recipient.wet=null;
+  metal.joins=metal.joins.filter(j=>stamp-j.time<j.duration);
+  metal.joins.push({x,y,
+    nx,ny,r,radius,duration,pressure,slip,colour:rgb(colour),time:stamp});
   return true;
 }
 
-// Model the neck, rim displacement and split capillary crest in the
-// contact frame. Both renderers use these parameters on the game clock.
+// The attached cap flattens and recoils on its own capillary timescale.
+// Once drained, only the independently integrated surface keeps moving.
 function profile(j,time) {
   const age=time-j.time;
-  if(age<0 || age>=j.duration+0.24)return;
+  if(age<0 || age>=j.duration)return;
   const u=clamp(age/j.duration,0,1), drain=smooth(u);
   const r=j.radius;
-  const compression=(0.32+0.47*j.pressure)*Math.sin(Math.PI*u)*Math.exp(-1.8*u);
+  // Damped quadrupole mode. Faster impacts excite a larger squeeze.
+  const compression=(0.24+0.62*j.pressure)*Math.sin(2*Math.PI*u)*Math.exp(-3.6*u);
   const slip=j.slip*(1-Math.exp(-age*19));
-  const spread=r*(1+compression+0.65*drain);
-  const thickness=r*(1-drain)**0.55/(1+compression);
+  // The contact patch recoils as the remaining cap loses volume.
+  const spread=r*(1+compression+0.28*drain)*(1-drain)**0.25;
+  const thickness=r*r*(1-drain)/Math.max(0.001,spread);
   const lift=r*(1-1.42*drain-0.93*compression);
   const bridge=r*(0.12+0.88*Math.sqrt(Math.min(1,u*4)))*(1-drain);
-  const travel=age*(96+48*j.pressure);
-  const strength=r*(0.44+0.47*j.pressure)*(1-Math.exp(-age*48))*Math.exp(-age*6)
-    *clamp((j.duration+0.24-age)/0.16,0,1);
   return {x:j.x-j.ny*slip,y:j.y+j.nx*slip,nx:j.nx,ny:j.ny,
-    lift,spread,thickness,bridge,travel,strength,colour:j.colour,tint:1-drain};
+    lift,spread,thickness,bridge,colour:j.colour,tint:1-drain};
 }
 
 // Only the component containing the readout can drain an incoming bead.
@@ -189,25 +227,57 @@ function followEdge(j,mask,scale) {
   const weight=smooth(clamp((1-j.tint)*speed,0,1));
   j.x+=dx*weight;
   j.y+=dy*weight;
+
+  // A bead caught by another bead first takes its slope, then turns to
+  // meet the underlying liquid. Average coverage across the footprint to
+  // avoid flickering as an individual edge pixel moves.
+  const radius=Math.max(4,Math.min(9,j.spread||4));
+  const col=cx+j.x/scale, row=cy+j.y;
+  let nx=0,ny=0;
+  for(let y=Math.max(0,Math.ceil(row-radius));y<=Math.min(height-1,row+radius);y++) {
+    for(let x=Math.max(0,Math.ceil(col-radius/scale));x<=Math.min(width-1,col+radius/scale);x++) {
+      const u=(col-x)*scale, v=row-y;
+      const w=mask.alpha[y*width+x]*Math.max(0,1-(u*u+v*v)/(radius*radius));
+      nx+=u*w;ny+=v*w;
+    }
+  }
+  const len=Math.hypot(nx,ny);
+  if(len>1 && nx*j.nx+ny*j.ny>0) {
+    const turn=smooth(clamp((1-j.tint)*3.5,0,1));
+    nx=j.nx*(1-turn)+nx*turn/len;
+    ny=j.ny*(1-turn)+ny*turn/len;
+    const norm=Math.hypot(nx,ny);
+    j.nx=nx/norm;j.ny=ny/norm;
+  }
 }
 
 function draw(ctx,renderer,metal,kind,colour,width,time,id) {
   const scale=shape(metal,time);
+  const flow=fluid.advance(metal.flow,time);
   const joins=[];
   let mask;
   for(const j of metal.joins) {
     const active=profile(j,time);
     if(!active)continue;
     if(active.thickness>0.08) {
-      mask??=armour.mask(renderer,kind,time,id);
+      if(!mask) {
+        const base=armour.mask(renderer,kind,time,id);
+        mask=base;
+        if(flow) {
+          const alpha=metal.coverage??=new Uint8ClampedArray(base.width*base.height);
+          fluid.warp(flow,base.width,base.height,base.alpha,alpha,1);
+          mask={width:base.width,height:base.height,alpha};
+        }
+      }
       followEdge(active,mask,armour.scaleX(kind,width));
     }
     joins.push(active);
   }
   ctx.save();
   ctx.scale(scale,scale);
-  if(!joins.length || !armour.drawFusion(ctx,renderer,kind,colour,width,time,id,joins))
+  if(!flow && !joins.length)
     armour.drawHull(ctx,renderer,kind,colour,width,time,id);
+  else armour.drawFusion(ctx,renderer,kind,colour,width,time,id,joins,flow);
   ctx.restore();
 }
 

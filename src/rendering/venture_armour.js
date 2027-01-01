@@ -1,6 +1,7 @@
 // Bake one loop of each distance field, so a full formation can be drawn
 // below its text without a GPU readback per enemy or per frame.
 const silver=require('./venture_silver.js');
+const fluid=require('./venture_fluid.js');
 const cols=8, rows=4, width=144, height=72, frames=cols*rows;
 const patchWidth=240, patchHeight=128, samples=2;
 const shader=`
@@ -101,10 +102,9 @@ fn dropLight(n:vec2f)->vec3f {
 struct Contact {
   anchor:vec4f, // position, normal
   bead:vec4f,   // lift, tangential radius, normal radius, neck
-  crest:vec4f,  // travel, amplitude, tint weight, padding
-  source:vec4f
+  source:vec4f  // incident tint, exposed fraction
 }
-struct Fusion { info:vec4f, contacts:array<Contact> }
+struct Fusion { info:vec4f, elevation:array<f32,${fluid.cells}>, contacts:array<Contact> }
 @group(0) @binding(0) var<storage,read> fusion:Fusion;
 
 fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
@@ -118,9 +118,14 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
   let t=info.y;
   let pos=pixel.xy/${samples}.-vec2f(${patchWidth/2}.,${patchHeight/2}.);
   let p=vec2f(pos.x/info.z,pos.y);
-  let base=hull(p,kind,t);
+  // Sample the simulated free surface along the same elliptical coordinate
+  // as the collision mask. Its changing slope also bends the reflections.
+  let a=atan2(p.y*${fluid.aspect},p.x)*${fluid.cells}./6.2831853+${fluid.cells}.;
+  let k=u32(floor(a));
+  let wave=mix(fusion.elevation[k%${fluid.cells}u],fusion.elevation[(k+1u)%${fluid.cells}u],fract(a));
+  let normal=normalize(vec2f(p.x,p.y*${fluid.aspect}*${fluid.aspect}));
+  let base=hull(p-normal*5.*tanh(wave/5.),kind,t);
   var d=base.x;
-  var ripple=0.;
   var tint=colour(kind);
   var beadLight=vec4f(0.);
   for(var i=0u;i<u32(info.w);i++){
@@ -130,9 +135,6 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
     let v=dot(q,n);
     let u=dot(q,vec2f(-n.y,n.x));
     let b=j.bead;
-    // Paired, decaying capillary crests travel along the lip.
-    let dist=(abs(u)-j.crest.x)/5.5;
-    ripple+=j.crest.y*(1.-1.65*dist*dist)*exp(-dist*dist-v*v/156.);
     if(b.z>0.08){
       let k=max(0.4,b.w);
       let ellipse=(length(vec2f(u/b.y,(v-b.x)/b.z))-1.)*b.z;
@@ -141,7 +143,7 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
       let liquid=unionSmooth(ellipse,stem,k);
       let join=unionSmooth(d,liquid,1.24*k);
       d=mix(d,join,smoothstep(0.,0.85,b.z));
-      let weight=(1.-smoothstep(-k,k,liquid))*j.crest.z;
+      let weight=(1.-smoothstep(-k,k,liquid))*j.source.a;
       tint=mix(tint,j.source.rgb,weight);
       // Retain the approaching sphere's reflection on its exposed cap.
       let cap=smoothstep(0.,b.z,v)*weight*weight;
@@ -151,7 +153,6 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
       }
     }
   }
-  d-=2.1*tanh(0.32*ripple);
   let metal=illuminate(p,t,d,base.y,tint,${samples}.);
   return vec4f(mix(metal.rgb,beadLight.rgb*metal.a,beadLight.a),metal.a);
 }`;
@@ -207,10 +208,14 @@ function scaleX(kind,labelWidth) {
   return kind>=4?labelWidth/106:Math.max(0.86,labelWidth/82);
 }
 
-function phaseAt(time,id) { return time*0.53+id*0.38197; }
+// Only the resting finish is cached. Vary its flow rate smoothly per ship
+// and reuse the exact same atlas sample for contact and fracture.
+function phaseAt(time,id) {
+  return time*(0.36+0.085*Math.sin(id*13.73))+id*0.38197
+    +0.105*Math.sin(time*1.13+id)+0.064*Math.sin(time*0.59+id*2.3);
+}
 
-function drawHull(ctx,renderer,kind,colour,labelWidth,time,id) {
-  const phase=phaseAt(time,id);
+function drawHull(ctx,renderer,kind,colour,labelWidth,time,id,phase=phaseAt(time,id)) {
   const scale=scaleX(kind,labelWidth);
   if (renderer?.armour) {
     tile(ctx,renderer.armour,kind,phase,width*scale,height);
@@ -272,7 +277,7 @@ function mask(renderer,kind,time,id) {
   }
   const ctx=renderer.maskContext;
   ctx.clearRect(-width/2,-height/2,width,height);
-  drawHull(ctx,renderer,kind,'#fff',kind>=4?106:82,(frame+0.5)/(frames*0.53),0);
+  drawHull(ctx,renderer,kind,'#fff',kind>=4?106:82,time,id,(frame+0.5)/frames);
   const data=ctx.getImageData(0,0,width,height).data;
   const alpha=new Uint8Array(width*height);
   for(let i=0;i<alpha.length;i++)alpha[i]=data[i*4+3];
@@ -300,26 +305,48 @@ function drop(ctx,renderer,x,y,angle,r,stretch,colour,heading=0) {
 }
 
 // The scratch target and upload buffer are reused across ships and frames.
-function drawFusion(ctx,renderer,kind,colour,labelWidth,time,id,joins) {
+function drawFusion(ctx,renderer,kind,colour,labelWidth,time,id,joins,flow) {
   const f=renderer.fusion, device=renderer.device;
   if(!f || renderer.stopped) {
     canvasJoin(ctx,joins,colour);
-    return false;
+    if(!flow)return drawHull(ctx,renderer,kind,colour,labelWidth,time,id);
+    if(!renderer.liquidCanvas) {
+      const canvas=document.createElement('canvas');
+      canvas.width=width;canvas.height=height;
+      const source=canvas.getContext('2d',{willReadFrequently:true});
+      source.translate(width/2,height/2);
+      renderer.liquidCanvas={source,result:source.createImageData(width,height)};
+    }
+    const {source,result}=renderer.liquidCanvas;
+    source.clearRect(-width/2,-height/2,width,height);
+    drawHull(source,renderer,kind,colour,82,time,id);
+    const base=source.getImageData(0,0,width,height);
+    fluid.warp(flow,width,height,base.data,result.data,4);
+    source.putImageData(result,0,0);
+    ctx.save();
+    ctx.scale(scaleX(kind,labelWidth),1);
+    ctx.drawImage(source.canvas,-width/2,-height/2);
+    ctx.restore();
+    return;
   }
-  const count=4+joins.length*16;
+  const start=4+fluid.cells;
+  const count=start+joins.length*12;
   if(!f.data || f.data.length<count) {
     if(f.buffer)f.buffer.destroy();
-    f.data=new Float32Array(Math.max(260,count*2));
+    f.data=new Float32Array(Math.max(start+12*12,count*2));
     f.buffer=device.createBuffer({size:f.data.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
     f.group=device.createBindGroup({layout:f.live.getBindGroupLayout(0),
       entries:[{binding:0,resource:{buffer:f.buffer}}]});
   }
-  const t=frameIndex(phaseAt(time,id))*2*Math.PI/frames;
+  // Use continuous time while resolving a hit. The resting tiles are
+  // only a cache, never the clock for a wave or for an exposed drop.
+  const t=phaseAt(time,id)*2*Math.PI;
   f.data.set([kind,t,scaleX(kind,labelWidth),joins.length]);
+  if(flow)f.data.set(flow.height,4);else f.data.fill(0,4,start);
   for(let i=0;i<joins.length;i++) {
     const j=joins[i];
     f.data.set([j.x,j.y,j.nx,j.ny,j.lift,j.spread,j.thickness,j.bridge,
-      j.travel,j.strength,j.tint,0,...j.colour,0],4+i*16);
+      ...j.colour,j.tint],start+i*12);
   }
   device.queue.writeBuffer(f.buffer,0,f.data,0,count);
   const encoder=device.createCommandEncoder();
@@ -333,7 +360,6 @@ function drawFusion(ctx,renderer,kind,colour,labelWidth,time,id,joins) {
   pass.end();
   device.queue.submit([encoder.finish()]);
   ctx.drawImage(f.target,-patchWidth/2,-patchHeight/2,patchWidth,patchHeight);
-  return true;
 }
 
 function canvasJoin(ctx,joins,colour) {

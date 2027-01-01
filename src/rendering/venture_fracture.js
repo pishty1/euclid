@@ -1,3 +1,4 @@
+const fluid=require('./venture_fluid.js');
 const {drop}=require('./venture_armour.js');
 const {absorb,contraction}=require('./venture_fusion.js');
 const {neck,spray,inset,tint}=require('./venture_drops.js');
@@ -307,6 +308,10 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
       p.angle=Math.atan2(ny,nx); p.rate=Math.max(-30,vn*0.14);
       const bounce=-1.65*vn;
       const slip=-p.vx*ny+p.vy*nx-p.spin*p.radius;
+      // The ring receives the opposite impulse at the point of rebound.
+      // Physical contact remains independent of weapon readiness.
+      const ring=world.ring??=fluid.create(t);
+      fluid.strike(ring,t,nx,ny,p.radius,bounce,slip,1);
       const friction=Math.min(0.25*bounce,Math.max(-0.25*bounce,
         -slip/(1+p.mass*p.radius*p.radius/p.inertia)));
       p.vx+=nx*bounce-ny*friction; p.vy+=ny*bounce+nx*friction;
@@ -323,6 +328,7 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
     for(const p of bodies)if(!p.removed)bodies[n++]=p;
     bodies.length=n;
   }
+  fluid.advance(world.ring,time);
   if(world.bridges?.length)world.bridges=world.bridges.filter(g=>time-g.born<0.19);
   return world;
 }
@@ -361,7 +367,8 @@ function draw(ctx,renderer,world) {
   }
 }
 
+function shieldWave(world) {return world?.ring?.active?world.ring.height:null;}
 function active(world) {return world.bodies.length>0;}
 function step(world,dt,...args) {advance(world,world.time+dt,...args);}
 
-module.exports={fracture,create,field,spill,active,advance,step,resize,draw};
+module.exports={shieldWave,fracture,create,field,spill,active,advance,step,resize,draw};
