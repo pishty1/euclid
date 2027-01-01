@@ -421,7 +421,8 @@
       (let [lane (nth available (random-int 0 (dec (count available))))
             enemy (merge problem {:id (:next-id state) :lane lane :progress progress
                                   :speed (/ 1 17.3)
-                                  :metal (vec (repeatedly (inc (count (stack-steps problem))) fusion/surface))})]
+                                  :metal (mapv #(fusion/surface (:clock state) (+ (* 16 (:next-id state)) %))
+                                               (range (inc (count (stack-steps problem)))))})]
         (cond-> (-> state (update :enemies conj enemy) (update :next-id inc)
                     (assoc :spawn-timer 0))
           echo (update :memory-queue #(filterv (fn [queued] (not= (:memory-marker queued) (:memory-marker echo))) %))
@@ -1032,7 +1033,7 @@
     ;; When an equation passes over the player, draw the ship below it.
     (when-not (and rendered? above)
       (when shield (gpu/drawShield (:context state) shield wave))
-      (gpu/drawShip (:context state) (ship-x state) (ship-y state) (:ship-angle state) kick (:clock state)))
+      (gpu/drawShip (:context state) (ship-x state) (ship-y state) (:ship-angle state) kick (:clock state) wave))
     (doseq [enemy (:enemies state)] (draw-enemy state enemy false))
     (draw-drops state effects)))
 

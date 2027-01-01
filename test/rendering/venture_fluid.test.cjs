@@ -56,3 +56,27 @@ test('a burst of heavy drops remains finite across the rim seam',()=>{
   assert.ok(Math.abs(f.height.reduce((a,v)=>a+v,0))<0.001);
   assert.equal(advance(f,7),undefined);
 });
+
+test('ambient pressure continuously moves each rim without changing volume',()=>{
+  const {current}=require('../../src/rendering/venture_fluid.js');
+  const a=current(31,17), b=current(31,18);
+  const initial=a.height.slice();
+  let moving=0;
+  for(let i=1;i<=600;i++) {
+    const before=a.height.slice();
+    advance(a,31+i/60);
+    if(a.height.some((v,j)=>Math.abs(v-before[j])>0.01))moving++;
+    assert.ok(a.height.every(v=>Math.abs(v)<5));
+    assert.ok(Math.abs(a.height.reduce((sum,h)=>sum+h,0))<0.001);
+  }
+  assert.equal(moving,600);
+  assert.notDeepEqual(a.height,initial);
+  advance(b,41);
+  assert.notDeepEqual(a.height,b.height);
+  const paused=structuredClone(a);
+  advance(a,41);
+  assert.deepEqual(a,paused);
+  const independent=current(31,17);
+  advance(independent,41);
+  assert.deepEqual(a,independent,'current depends on game time, not draw count');
+});

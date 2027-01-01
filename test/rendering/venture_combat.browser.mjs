@@ -11,8 +11,8 @@ async function combat(mobile, gpu, earn=false) {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(useGPU => {
     if (!useGPU) Object.defineProperty(navigator, 'gpu', {value:undefined});
-    // The first six groups contain animated hulls. The last contains
-    // mercury drops. Both renderers trace the same coloured drop rims.
+    // Sample actual hull pixels before any impacts. Use a separate
+    // offscreen surface so the test never alters the game canvas.
     const proto=CanvasRenderingContext2D.prototype;
     const draw=proto.drawImage, arc=proto.arc;
     window.hullFrames=new Set();
@@ -25,28 +25,24 @@ async function combat(mobile, gpu, earn=false) {
     window.hullSizes=new Map();
     // Look at hull scale separately from the equation, which stays 18px.
     let hullHeight=1;
-    const rounded=proto.roundRect;
-    proto.roundRect=function(...args) {
-      if(this.canvas.isConnected)hullHeight=this.getTransform().d;
-      return rounded.apply(this,args);
-    };
+    const sample=new OffscreenCanvas(72,36).getContext('2d',{willReadFrequently:true});
     proto.drawImage=function(source,...args) {
-      if(source instanceof HTMLCanvasElement && source.width===144 && source.height===72 &&
-         this.canvas.isConnected) {
-        hullHeight=this.getTransform().d;
-        window.wetFrames.add(hullHeight);
-      }
-      if (source instanceof HTMLCanvasElement && source.width===480 && source.height===256 &&
-          this.canvas.isConnected) {
-        hullHeight=this.getTransform().d;
-        window.fusionFrames.add(hullHeight);
-      }
-      if (source instanceof HTMLCanvasElement && source.width===1152 && source.height===2016) {
-        if(args[1]>=1728)window.shaderDrops++;
-        else if(this.canvas.isConnected) {
+      if(source instanceof HTMLCanvasElement && this.canvas.isConnected) {
+        const fallback=source.width===144 && source.height===72;
+        const live=source.width===480 && source.height===256;
+        if(live || fallback) {
           hullHeight=this.getTransform().d;
-          window.hullFrames.add(args[0]+','+args[1]);
+          (live?window.fusionFrames:window.wetFrames).add(hullHeight);
+          if(window.hullFrames.size<48) {
+            sample.clearRect(0,0,72,36);
+            sample.drawImage(source,0,0,72,36);
+            const pixels=sample.getImageData(0,0,72,36).data;
+            let hash=0;
+            for(let i=3;i<pixels.length;i+=4)hash=(Math.imul(hash,31)+pixels[i])|0;
+            if(hash)window.hullFrames.add(hash);
+          }
         }
+        if(source.width===44 && source.height===44)window.shaderDrops++;
       }
       return draw.call(this,source,...args);
     };
@@ -188,7 +184,7 @@ async function combat(mobile, gpu, earn=false) {
     window.dropFrames.clear();
     return count;
   });
-  assert.equal(reflections>10, gpu, 'WebGPU samples the moving metal finish');
+  assert.ok(reflections>32,'unstruck hulls have more than 32 distinct silhouettes');
   const [a, op, b] = (await page.evaluate(() => window.firstEquation)).split(' ');
   const answer = {'+':Number(a)+Number(b), '−':a-b, '×':a*b, '/':a/b}[op];
   const travel = {'+':550, '−':220, '×':650, '/':750}[op];

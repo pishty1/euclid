@@ -16,7 +16,9 @@ function rgb(colour) {
 // to a bead with a smaller projected radius. Use the same conversion
 // for fracture, free drops and the volume deposited back into a hull.
 const contraction=0.84;
-function surface() {return {area:0,base:0,joins:[]};}
+function surface(time=0,seed=0) {
+  return {area:0,base:0,joins:[],flow:fluid.current(time,seed)};
+}
 function volume(metal) {
   return metal.base+metal.area/(contraction*contraction);
 }
@@ -38,7 +40,7 @@ function shape(metal,time) {
 function target(renderer,metal,kind,width,id,x,oldY,y,time,dt) {
   const scale=shape(metal,time);
   return {metal,x,y,time,dt,dy:y-oldY,sx:scale*armour.scaleX(kind,width),sy:scale,
-          mask:()=>armour.mask(renderer,kind,time,id)};
+          mask:()=>armour.mask(renderer,kind)};
 }
 
 // Reuse one deformed mask for all approaching drops in a physics tick.
@@ -151,7 +153,7 @@ function absorb(targets,x0,y0,x1,y1,r,lag,step,colour) {
   const slip=clamp(tangent*0.062,-radius*1.4,radius*1.4);
   const stamp=time-lag-step*(1-first.u);
   const x=first.x/recipient.sy-radius*nx,y=first.y/recipient.sy-radius*ny;
-  const flow=metal.flow??=fluid.create(stamp);
+  const flow=metal.flow;
   fluid.strike(flow,stamp,x*recipient.sy/recipient.sx,y,radius,normal/recipient.sy,tangent/recipient.sy);
   recipient.wet=null;
   metal.joins=metal.joins.filter(j=>stamp-j.time<j.duration);
@@ -261,13 +263,10 @@ function draw(ctx,renderer,metal,kind,colour,width,time,id) {
     if(!active)continue;
     if(active.thickness>0.08) {
       if(!mask) {
-        const base=armour.mask(renderer,kind,time,id);
-        mask=base;
-        if(flow) {
-          const alpha=metal.coverage??=new Uint8ClampedArray(base.width*base.height);
-          fluid.warp(flow,base.width,base.height,base.alpha,alpha,1);
-          mask={width:base.width,height:base.height,alpha};
-        }
+        const base=armour.mask(renderer,kind);
+        const alpha=metal.coverage??=new Uint8ClampedArray(base.width*base.height);
+        fluid.warp(flow,base.width,base.height,base.alpha,alpha,1);
+        mask={width:base.width,height:base.height,alpha};
       }
       followEdge(active,mask,armour.scaleX(kind,width));
     }
@@ -275,9 +274,7 @@ function draw(ctx,renderer,metal,kind,colour,width,time,id) {
   }
   ctx.save();
   ctx.scale(scale,scale);
-  if(!flow && !joins.length)
-    armour.drawHull(ctx,renderer,kind,colour,width,time,id);
-  else armour.drawFusion(ctx,renderer,kind,colour,width,time,id,joins,flow);
+  armour.drawFusion(ctx,renderer,kind,colour,width,joins,flow);
   ctx.restore();
 }
 

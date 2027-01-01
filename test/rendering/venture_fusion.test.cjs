@@ -70,6 +70,8 @@ test('the contact motion settles and growth is bounded and local to each hull',(
 
 // Flat lip with an upward normal and motion in the screen plane.
 function impact(x0,y0,r,dt=1/60,h=hull(0,0)) {
+  // Isolate the contact law on a stationary, perfectly flat lip.
+  h.metal.flow=require('../../src/rendering/venture_fluid.js').create(0);
   h.mask=()=>({width:31,height:21,alpha:Uint8Array.from({length:31*21},(_,i)=>i>=31*10?255:0)});
   assert.ok(absorb([h],x0,y0,0,0,r,0,dt,'#4080ff'));
   return h.metal.joins[0];

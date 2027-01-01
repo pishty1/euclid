@@ -186,14 +186,17 @@ test('repeated blasts leave the playfield even without an enemy collecting them'
 test('a shield rebound launches a local wave which settles after debris exits',()=>{
   const world=field();
   world.bodies.push({x:0,y:-42,radius:6,drag:0.98,mass:40,inertia:720,vx:0,vy:250,angle:0,spin:0});
-  assert.equal(shieldWave(world),null);
-  advance(world,0.05,0,0,36);
-  const h=shieldWave(world);
+  const calm=field();
+  function deviation(t) {
+    advance(world,t,0,0,36);
+    advance(calm,t,0,0,36);
+    return shieldWave(world).map((v,i)=>v-shieldWave(calm)[i]);
+  }
+  const h=deviation(0.05);
   assert.ok(h[h.length*3/4]<-1);
   assert.ok(Math.abs(h[h.length/4])<0.01);
   world.bodies.length=0;
-  advance(world,0.16,0,0,36);
-  assert.ok(shieldWave(world));
-  advance(world,6,0,0,36);
-  assert.equal(shieldWave(world),null);
+  assert.ok(Math.max(...deviation(0.16))>0.2);
+  assert.ok(deviation(6).every(v=>Math.abs(v)<0.01));
+  assert.ok(Math.max(...shieldWave(world))>0.2,'the underlying current continues');
 });

@@ -192,7 +192,7 @@ function collide(a,b,age) {
 // One field per game. Impact groups retain references just long enough
 // to draw the liquid bridges, never the enemy or its equation.
 function field() {
-  return {bodies:[],bridges:[],tick:0,time:0};
+  return {bodies:[],bridges:[],tick:0,time:0,ring:fluid.current(0,0x51a7)};
 }
 
 function spill(world,wreck,sx,sy,tx,ty,power,op,colour,delay,load=0,scale=1) {

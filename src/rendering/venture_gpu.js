@@ -31,6 +31,12 @@ fn bead(d:f32, p:vec2f, angle:f32, orbit:f32, size:f32)->f32 {
  return min(d,drop)-bridge*bridge/16.;
 }
 ${silver}
+fn currentAt(a:f32)->f32 {
+ let u=a*${cells}./6.2831853+${cells}.;
+ let i=u32(u)%${cells}u;
+ let j=(i+1u)%${cells}u;
+ return mix(settings.rim[i/4u][i%4u],settings.rim[j/4u][j%4u],fract(u));
+}
 @fragment fn mercury(v:Vertex)->@location(0) vec4f {
  let p=v.uv;
  let r=max(length(p),0.01);
@@ -39,23 +45,19 @@ ${silver}
  let hit=v.info.z;
  let gain=v.info.w;
  let nova=v.info.y>1.5;
- let wave=sin(3.*a-2.3*t)+0.65*sin(5.*a+1.6*t);
  let ripple=hit*cos(8.*dot(p/r,v.extra)-22.*(1.-hit));
- let u=a*${cells}./6.2831853+${cells}.;
- let i=u32(u)%${cells}u;
- let j=(i+1u)%${cells}u;
- let surface=mix(settings.rim[i/4u][i%4u],settings.rim[j/4u][j%4u],fract(u));
- let radius=36.+0.9*wave+3.2*ripple+2.*gain+4.*tanh(surface/4.);
- let width=3.5+1.25*sin(2.*a+t)+0.65*wave+gain;
+ let surface=currentAt(a);
+ let radius=36.+3.2*ripple+2.*gain+4.*tanh(surface/4.);
+ let width=3.5+0.75*tanh(surface)+gain;
  var d=abs(r-radius)-width;
  // Left and right match the controls. Two beads for Arc, three for Nova.
- let drift=0.085*sin(t*1.8);
- d=bead(d,p,2.93+drift,44.+1.8*sin(t*2.2),3.5);
- d=bead(d,p,3.35+drift,44.+1.8*cos(t*2.2),3.5);
+ let drift=0.08*tanh(currentAt(1.57));
+ d=bead(d,p,2.93+drift,44.+2.*tanh(currentAt(2.93)),3.5);
+ d=bead(d,p,3.35+drift,44.+2.*tanh(currentAt(3.35)),3.5);
  if(nova){
-   d=bead(d,p,-0.38-drift,44.+1.7*cos(t*2.2),3.1);
-   d=bead(d,p,-drift,45.-1.7*sin(t*2.2),3.7);
-   d=bead(d,p,0.38-drift,44.-1.7*cos(t*2.2),3.1);
+   d=bead(d,p,-0.38-drift,44.+2.*tanh(currentAt(-0.38)),3.1);
+   d=bead(d,p,-drift,45.+2.*tanh(currentAt(0.)),3.7);
+   d=bead(d,p,0.38-drift,44.+2.*tanh(currentAt(0.38)),3.1);
  }
  // Derivatives follow both the waves and the liquid joins.
  let slope=vec2f(dpdx(d),dpdy(d))*${samples}.;
@@ -97,7 +99,7 @@ fn inside(d:f32)->f32 {return 1.-smoothstep(-0.35,0.35,d);}
  let t=v.info.x;
  let kick=v.info.y;
  let side=vec2f(abs(p.x),p.y);
- let flow=sin(0.37*p.y-3.2*t);
+ let flow=tanh(currentAt(atan2(p.y,p.x)+settings.motion.x));
  let flex=0.45*flow+1.6*kick;
  // A long prow, concave trailing edges and two separate engine pods.
  let keel=taper(side,vec2f(0.,-23.4),vec2f(0.,-1.),1.,6.8);
@@ -116,7 +118,7 @@ fn inside(d:f32)->f32 {return 1.-smoothstep(-0.35,0.35,d);}
  // environment stationary as the fighter turns beneath it.
  let ridge=clamp(1.-abs(fuselage+6.)/7.,0.,1.);
  let height=0.87*d+0.55*joinHull(0.,pod,2.)+0.84*joinHull(0.,fuselage,2.)
-             +0.38*sin(0.56*p.x+0.29*p.y-2.6*t)-ridge*0.45*flow;
+             +0.38*sin(0.56*p.x+0.29*p.y+flow-1.3*t)-ridge*0.45*flow;
  let slope=vec2f(dpdx(height),dpdy(height))*${samples}.*0.63;
  let depth=max(-4.9,d*0.5-0.56);
  var metal=silver(p,t,slope,depth,6.,v.info.w,v.info.z*0.6);
@@ -180,8 +182,7 @@ function create(host,overlay){
    r.context=canvas.getContext('webgpu');if(!r.context)throw Error('No GPU context');
    const format=r.api.getPreferredCanvasFormat();r.context.configure({device,format,alphaMode:'premultiplied'});
    // Optional: the gradient finish remains available during compilation.
-   armour.bake(device,format,r).then(sheet=>{if(!r.stopped)r.armour=sheet;})
-     .catch(()=>{r.armour=null;});
+   armour.prepare(device,format,r).catch(()=>{r.fusion=null;});
    const module=device.createShaderModule({code:shader});const info=await module.getCompilationInfo();
    if(info.messages.some(m=>m.type==='error'))throw Error('Invalid shader');
    const layout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
@@ -243,9 +244,8 @@ function drawShield(ctx, [hit,gain,x,y,time,level,ix,iy],surface){
  ctx.beginPath();
  for(let i=0;i<cells;i++){
    const a=i*2*Math.PI/cells, dx=Math.cos(a), dy=Math.sin(a);
-   const wave=Math.sin(3*a-2.3*time)+0.65*Math.sin(5*a+1.6*time);
    const ripple=hit*Math.cos(8*(dx*ix+dy*iy)-22*(1-hit));
-   const radius=36+0.9*wave+3.2*ripple+2*gain+4*Math.tanh((surface?.[i]||0)/4);
+   const radius=36+3.2*ripple+2*gain+4*Math.tanh((surface?.[i]||0)/4);
    ctx.lineTo(dx*radius,dy*radius);
  }
  ctx.closePath();
@@ -254,30 +254,31 @@ function drawShield(ctx, [hit,gain,x,y,time,level,ix,iy],surface){
  ctx.globalAlpha=0.6;ctx.strokeStyle=silver;ctx.lineWidth=4+2*gain;ctx.stroke();
  ctx.globalAlpha=1;
  ctx.strokeStyle='#f4ffff99';ctx.lineWidth=1;ctx.stroke();
- const drift=0.085*Math.sin(time*1.8), phase=time*2.2;
+ const at=i=>Math.tanh(surface?.[i]||0);
+ const drift=0.08*at(cells/4);
  function bead(angle,orbit,radius){
    ctx.fillStyle=signal;
    const px=Math.cos(angle)*orbit, py=Math.sin(angle)*orbit;
    ctx.beginPath();ctx.arc(px,py,radius,0,2*Math.PI);ctx.fill();
    ctx.fillStyle='#edfcff';ctx.beginPath();ctx.arc(px-0.6,py-0.7,radius*0.51,0,2*Math.PI);ctx.fill();
  }
- bead(2.93+drift,44+1.8*Math.sin(phase),3.5);
- bead(3.35+drift,44+1.8*Math.cos(phase),3.5);
+ bead(2.93+drift,44+2*at(60),3.5);
+ bead(3.35+drift,44+2*at(68),3.5);
  if(nova){
-   bead(-0.38-drift,44+1.7*Math.cos(phase),3.1);
-   bead(-drift,45-1.7*Math.sin(phase),3.7);
-   bead(0.38-drift,44-1.7*Math.cos(phase),3.1);
+   bead(-0.38-drift,44+2*at(120),3.1);
+   bead(-drift,45+2*at(0),3.7);
+   bead(0.38-drift,44+2*at(8),3.1);
  }
  ctx.restore();
 }
 // The player also passes behind equations on the 2D layer. Keep the
 // same wing sweep, glass, nozzle spacing and firing motion in that pass.
-function drawShip(ctx, x, y, angle, kick, time) {
+function drawShip(ctx, x, y, angle, kick, time, surface) {
  ctx.save();
  ctx.translate(x,y);
  ctx.rotate(angle);
  ctx.translate(0,kick*4);
- const flow=Math.sin(4.81-3.2*time);
+ const flow=Math.tanh(surface?.[cells/4]||0);
  const tip=22-kick, sweep=13+0.45*flow+1.6*kick;
  const ink='#06182b', mint='#56ffe3';
  function lacquer(x0,y0,x1,y1,colours) {
@@ -290,7 +291,7 @@ function drawShip(ctx, x, y, angle, kick, time) {
    if(stroke){ctx.lineWidth=width;ctx.strokeStyle=stroke;ctx.stroke();}
  }
  const silver=['#335c76','#efffff','#8bc9d7','#18334b','#bbebf6','#ffffff','#448097'];
- const wave=Math.sin(time*2.6);
+ const wave=Math.tanh(surface?.[0]||0);
  ctx.lineJoin='round';
  for(const sign of [-1,1]){
    ctx.save();ctx.scale(sign,1);
