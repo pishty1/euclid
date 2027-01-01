@@ -57,26 +57,62 @@ test('a burst of heavy drops remains finite across the rim seam',()=>{
   assert.equal(advance(f,7),undefined);
 });
 
-test('ambient pressure continuously moves each rim without changing volume',()=>{
-  const {current}=require('../../src/rendering/venture_fluid.js');
-  const a=current(31,17), b=current(31,18);
-  const initial=a.height.slice();
+const wake=require('../../src/rendering/venture_wake.js');
+const {surface,target}=require('../../src/rendering/venture_fusion.js');
+const {advance:simulate,field}=require('../../src/rendering/venture_fracture.js');
+
+function voyage({fps=60,seconds=6,vy=45,leader=false,still=false,seed=17}={}) {
+  const world=field(seed), hull=surface(), other=surface();
+  if(still)world.water={width:390,height:800,particles:[],drift:0};
   let moving=0;
-  for(let i=1;i<=600;i++) {
-    const before=a.height.slice();
-    advance(a,31+i/60);
-    if(a.height.some((v,j)=>Math.abs(v-before[j])>0.01))moving++;
-    assert.ok(a.height.every(v=>Math.abs(v)<5));
-    assert.ok(Math.abs(a.height.reduce((sum,h)=>sum+h,0))<0.001);
+  const route=(metal,t,y)=>target({},metal,2,82,1,195,y-vy/fps,y,t,1/fps);
+  for(let i=1;i<=seconds*fps;i++) {
+    const t=i/fps,y=90+t*vy,targets=[route(hull,t,y)];
+    if(leader)targets.push(route(other,t,y+110));
+    const before=hull.flow.height.slice();
+    simulate(world,t,195,690,36,targets,390,800);
+    if(hull.flow.height.some((v,j)=>Math.abs(v-before[j])>0.001))moving++;
+    assert.ok(Math.abs(hull.flow.height.reduce((sum,h)=>sum+h,0))<0.001);
   }
-  assert.equal(moving,600);
-  assert.notDeepEqual(a.height,initial);
-  advance(b,41);
-  assert.notDeepEqual(a.height,b.height);
-  const paused=structuredClone(a);
-  advance(a,41);
-  assert.deepEqual(a,paused);
-  const independent=current(31,17);
-  advance(independent,41);
-  assert.deepEqual(a,independent,'current depends on game time, not draw count');
+  assert.equal(hull.area,0,'ambient flow adds no mercury');
+  return {hull,world,moving};
+}
+
+test('no pressure or motion in a stationary bath until the hull moves',()=>{
+  const quiet=voyage({still:true,vy:0});
+  assert.equal(quiet.moving,0);
+  assert.equal(quiet.world.water.particles.length,0);
+  const moving=voyage({still:true});
+  assert.ok(moving.hull.flow.height[cells/4]<0,'the leading edge compresses');
+  assert.ok(moving.world.water.particles.length>=2);
+  const pair=moving.world.water.particles.slice(-2);
+  assert.equal(pair[0].spin,-pair[1].spin,'shed circulation balances');
+});
+
+test('a leading hull alters the following rim without touching it',()=>{
+  const alone=voyage({still:true});
+  const trailing=voyage({still:true,leader:true});
+  assert.ok(trailing.hull.flow.height.some((v,i)=>Math.abs(v-alone.hull.flow.height[i])>0.05));
+});
+
+test('a ship coasting with the current is unloaded and braking reverses pressure',()=>{
+  const water={particles:[],drift:45};
+  const f=create(0);
+  wake.load(water,f,0,0,46,21,45,1/60);
+  assert.ok(f.load.every(v=>v===0));
+  water.drift=0;
+  wake.load(water,f,0,0,46,21,0,1/60);
+  assert.ok(f.load[cells/4]<0 && f.load[cells*3/4]>0);
+});
+
+test('shared fluid moves quiet hulls independently of frame rate and pause',()=>{
+  const a=voyage(),b=voyage({fps:30}),c=voyage({fps:120});
+  assert.ok(a.moving>340);
+  for(const other of [b,c]) {
+    assert.ok(a.hull.flow.height.every((v,i)=>Math.abs(v-other.hull.flow.height[i])<0.0001));
+  }
+  const snapshot=structuredClone(a.world);
+  simulate(a.world,6,195,690,36,[],390,800);
+  assert.deepEqual(a.world,snapshot);
+  assert.notDeepEqual(a.hull.flow.height,voyage({seed:47}).hull.flow.height);
 });

@@ -346,7 +346,7 @@
 (defn new-game [state]
   (merge state {:mode :playing :wave 1 :score 0 :combo 0 :shields 3
                 :shield-charge 0 :shield-bloom 0 :shield-reason "" :special-pulse 0 :special-duration 0 :special-name "" :wave-perfect? true :wave-shield-earned? false :wave-reward-checked? false
-                :enemies [] :effects [] :mercury (fracture/field) :memory-queue [] :memory-introduced? false :memory-pairs-spawned 0 :spawned 0 :used-equations #{} :spawn-timer 0
+                :enemies [] :effects [] :mercury (fracture/field (js/Date.now)) :memory-queue [] :memory-introduced? false :memory-pairs-spawned 0 :spawned 0 :used-equations #{} :spawn-timer 0
                 :next-id 0 :input "" :message "" :message-timer 0
                 :ship-angle 0 :aim-target nil :aim-until 0
                 :wave-timer 0 :clock 0 :flash 0 :last-time nil}))
@@ -421,8 +421,8 @@
       (let [lane (nth available (random-int 0 (dec (count available))))
             enemy (merge problem {:id (:next-id state) :lane lane :progress progress
                                   :speed (/ 1 17.3)
-                                  :metal (mapv #(fusion/surface (:clock state) (+ (* 16 (:next-id state)) %))
-                                               (range (inc (count (stack-steps problem)))))})]
+                                  :metal (vec (repeatedly (inc (count (stack-steps problem)))
+                                                          #(fusion/surface (:clock state))))})]
         (cond-> (-> state (update :enemies conj enemy) (update :next-id inc)
                     (assoc :spawn-timer 0))
           echo (update :memory-queue #(filterv (fn [queued] (not= (:memory-marker queued) (:memory-marker echo))) %))
@@ -594,7 +594,7 @@
       (when (and (= kind :hit) (not silent?))
         (audio/play "blast" (name operation)))
       (spill-impact state effect (- duration age)))
-    (let [targets (when (and (seq moved) (fracture/active mercury))
+    (let [targets (when (seq moved)
                     (mercury-targets state moved dt))
           effects (mapv #(update % :age + dt) effects)
           impacts (count (filter #(and (= :incoming (:kind %)) (>= (:age %) (:duration %))) effects))]

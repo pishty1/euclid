@@ -23,6 +23,8 @@ async function combat(mobile, gpu, earn=false) {
     window.fusionFrames=new Set();
     window.wetFrames=new Set();
     window.hullSizes=new Map();
+    window.centres=new Map();
+    window.tracks=[];
     // Look at hull scale separately from the equation, which stays 18px.
     let hullHeight=1;
     const sample=new OffscreenCanvas(72,36).getContext('2d',{willReadFrequently:true});
@@ -53,6 +55,12 @@ async function combat(mobile, gpu, earn=false) {
           const {a,b,c,d}=this.getTransform();
           window.shotRadii.push(Math.sqrt(Math.abs(a*d-b*c)));
         }
+        const m=this.getTransform();
+        if(window.tracks.at(-1)?.time!==time) {
+          window.tracks.push({time,drops:[]});
+          if(window.tracks.length>2)window.tracks.shift();
+        }
+        window.tracks.at(-1).drops.push({x:m.e,y:m.f,r:Math.sqrt(Math.abs(m.a*m.d-m.b*m.c))});
         window.dropFrames.set(time,(window.dropFrames.get(time)||0)+1);
       }
       return arc.call(this,x,y,r,...args);
@@ -64,6 +72,8 @@ async function combat(mobile, gpu, earn=false) {
         window.firstEquation ??= text;
         if(this.getTransform().f>0)window.visible.set(text,performance.now());
         window.hullSizes.set(text,hullHeight);
+        const {e:x,f:y}=this.getTransform();
+        window.centres.set(text,{x,y});
       }
       return paint.call(this, text, ...args);
     };
@@ -220,11 +230,37 @@ async function combat(mobile, gpu, earn=false) {
   assert.equal(await page.evaluate(() => window.shaderDrops>0),gpu);
   await page.clock.runFor(200);
   assert.ok(await peakDrops()>=18,'rebounding drops persist after impact');
-  await page.clock.runFor(1300);
+  // The new wake changes the fracture silhouette. Fire on a crossing
+  // instead of assuming a parcel is on the firing line at a fixed time.
+  let wait=mobile?650:1300;
+  await page.clock.runFor(wait);
   await peakDrops();
   await page.clock.runFor(90);
   assert.ok(await peakDrops()>0,'loose mercury stays in play after the impact clears');
   if(mobile) {
+    const crossing=()=>page.evaluate(name=>{
+      const [prev,now]=window.tracks;
+      if(!prev || now.time-prev.time>30)return false;
+      const {x,y}=window.centres.get(name);
+      const sx=innerWidth/2, sy=innerHeight-130;
+      const length=Math.hypot(x-sx,y-sy), ux=(x-sx)/length, uy=(y-sy)/length;
+      for(const d of now.drops) {
+        if(d.r<1)continue;
+        const last=prev.drops.find(p=>Math.abs(p.r-d.r)<0.001 && Math.hypot(d.x-p.x,d.y-p.y)<8);
+        if(!last)continue;
+        const along=(d.x-sx)*ux+(d.y-sy)*uy;
+        if(along<50 || along>length-75)continue;
+        const frames=180*(along-24)/(length-45)/(now.time-prev.time);
+        const aheadX=d.x-sx+(d.x-last.x)*frames, aheadY=d.y-sy+(d.y-last.y)*frames;
+        if(Math.abs(aheadX*uy-aheadY*ux)<d.r+1)return true;
+      }
+      return false;
+    },neighbour);
+    while(wait<1850 && !await crossing()) {
+      await page.clock.runFor(16);
+      wait+=16;
+    }
+    assert.ok(wait<1850,'loose mercury crosses the firing line');
     const size=await page.evaluate(name=>window.hullSizes.get(name),neighbour);
     const stages=await page.evaluate(()=>window.fusionFrames.size);
     if(gpu)assert.ok(stages>3,'the live mercury surface grows across multiple frames');
@@ -243,7 +279,7 @@ async function combat(mobile, gpu, earn=false) {
     assert.ok(await page.evaluate(()=>Math.max(...window.shotRadii)>8.11),
       'the next player shot grows as it crosses loose mercury');
     assert.equal(await score.textContent(),'★230','absorbing ship still takes its original answer');
-    await page.clock.runFor(1800);
+    await page.clock.runFor(3100-wait);
     await readiness(true,false);
     if(gpu)await page.keyboard.press('q');
     else await page.locator('#venture-arc').tap();

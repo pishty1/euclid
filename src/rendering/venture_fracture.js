@@ -1,3 +1,4 @@
+const wake=require('./venture_wake.js');
 const fluid=require('./venture_fluid.js');
 const {drop}=require('./venture_armour.js');
 const {absorb,contraction}=require('./venture_fusion.js');
@@ -191,8 +192,8 @@ function collide(a,b,age) {
 
 // One field per game. Impact groups retain references just long enough
 // to draw the liquid bridges, never the enemy or its equation.
-function field() {
-  return {bodies:[],bridges:[],tick:0,time:0,ring:fluid.current(0,0x51a7)};
+function field(seed=0x51a7) {
+  return {bodies:[],bridges:[],tick:0,time:0,ring:fluid.create(0),seed};
 }
 
 function spill(world,wreck,sx,sy,tx,ty,power,op,colour,delay,load=0,scale=1) {
@@ -275,11 +276,23 @@ function stretch(p) {
 const hz=120, angularDamping=Math.exp(-0.85/hz);
 function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,height=Infinity) {
   world.time=time;
-  const target=Math.floor(time*hz), bodies=world.bodies;
+  const target=Math.floor(time*hz+1e-8), bodies=world.bodies;
   // Keep crossing times similar on short phones and tall desktops.
   const pull=Number.isFinite(height)?Math.max(68,Math.min(180,height*0.115)):98;
+  // Keep water moving even on a quiet screen. Run the surrounding flow
+  // at 60 Hz and integrate each surface at its own 240 Hz fixed step.
+  if(world.ring && Number.isFinite(width+height) &&
+     (world.water?.width!==width || world.water?.height!==height))
+    world.water=wake.create(width,height,world.seed);
   while(world.tick<target) {
     const t=++world.tick/hz;
+    if(world.water && world.tick%2===1) {
+      const start=t-1/hz;
+      for(const h of targets||[])fluid.advance(h.metal.flow,start);
+      fluid.advance(world.ring,start);
+      wake.advance(world.water,targets||[],time-start,2/hz);
+      wake.load(world.water,world.ring,shieldX,shieldY,shieldRadius,shieldRadius,0,2/hz);
+    }
     contacts(bodies,t);
     for(const p of bodies) {
       if(p.removed || t<p.born)continue;
@@ -328,6 +341,7 @@ function advance(world,time,shieldX,shieldY,shieldRadius,targets,width=Infinity,
     for(const p of bodies)if(!p.removed)bodies[n++]=p;
     bodies.length=n;
   }
+  for(const h of targets||[])fluid.advance(h.metal.flow,time);
   fluid.advance(world.ring,time);
   if(world.bridges?.length)world.bridges=world.bridges.filter(g=>time-g.born<0.19);
   return world;

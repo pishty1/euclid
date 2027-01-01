@@ -8,53 +8,7 @@ const position=(x,y,ratio=aspect)=>Math.atan2(y*ratio,x)*(cells/(2*Math.PI))+cel
 
 function create(time) {
   return {height:new Float32Array(cells), flux:new Float32Array(cells),
-    pressure:new Float32Array(cells), tick:Math.floor(time*hz), active:false};
-}
-
-// A weak circulating pressure gradient keeps an unstruck surface alive.
-// Randomise only the slowly changing load on the liquid. Height and flow
-// are integrated by the same solver that receives incoming droplets.
-function random(w) {
-  w.state=(Math.imul(w.state,1664525)+1013904223)>>>0;
-  return w.state/4294967296;
-}
-
-function current(time,seed) {
-  const f=create(time);
-  const wind={state:(Math.imul(seed+1,0x9e3779b1)^0xb5297a4d)>>>0,
-    from:new Float32Array(cells),to:new Float32Array(cells),age:0,duration:0};
-  wind.at=random(wind)*cells;
-  wind.speed=(random(wind)<0.5?-1:1)*(9+9*random(wind));
-  f.wind=wind;
-  f.active=true;
-  // Start with liquid in motion, even when the hull enters late in a game.
-  for(let i=0;i<hz/2;i++)step(f);
-  return f;
-}
-
-function drive(w,p) {
-  if(w.age>=w.duration) {
-    const next=w.from;
-    w.from=w.to;w.to=next;
-    w.duration=Math.round(hz*(0.47+random(w)*0.49));
-    w.age=0;
-    // Blend broad eddies and shorter perturbations around the closed rim.
-    next.fill(0);
-    for(const n of [2,3,4,6,9,13]) {
-      const phase=random(w)*2*Math.PI;
-      const strength=(0.48+0.92*random(w))*speed*speed/Math.sqrt(n);
-      for(let i=0;i<cells;i++)next[i]+=strength*Math.sin(phase+2*Math.PI*n*i/cells);
-    }
-  }
-  const t=w.age++/w.duration, blend=t*t*(3-2*t);
-  w.at=(w.at+w.speed/hz+cells)%cells;
-  const offset=Math.floor(w.at), u=w.at-offset;
-  for(let i=0;i<cells;i++) {
-    const a=(i+offset)&wrap, b=(a+1)&wrap;
-    const from=w.from[a]+u*(w.from[b]-w.from[a]);
-    const to=w.to[a]+u*(w.to[b]-w.to[a]);
-    p[i]+=from+blend*(to-from);
-  }
+    pressure:new Float32Array(cells), tick:Math.floor(time*hz+1e-8), active:false};
 }
 
 function step(f) {
@@ -63,9 +17,8 @@ function step(f) {
   // damps short waves. No source term here: growth is handled by shape().
   for(let i=0;i<cells;i++) {
     const curvature=(h[(i-1)&wrap]-2*h[i]+h[(i+1)&wrap])/(dx*dx);
-    p[i]=speed*speed*h[i]-tension*tension*curvature;
+    p[i]=speed*speed*h[i]-tension*tension*curvature+(f.load?.[i]??0);
   }
-  if(f.wind)drive(f.wind,p);
   let prev=q[wrap], first=q[0];
   for(let i=0;i<cells;i++) {
     const next=i===wrap?first:q[i+1];
@@ -78,7 +31,7 @@ function step(f) {
     h[i]+=(q[(i-1)&wrap]-q[i])/(hz*dx);
     peak=Math.max(peak,Math.abs(h[i]),Math.abs(q[i])/speed);
   }
-  if(!f.wind && peak<0.014) {
+  if(!f.load && peak<0.014) {
     f.active=false;
     h.fill(0);q.fill(0);
   }
@@ -150,4 +103,4 @@ function warp(f,width,height,source,out,channels) {
   }
 }
 
-module.exports={cells,aspect,create,current,advance,strike,warp};
+module.exports={cells,aspect,create,advance,strike,warp};

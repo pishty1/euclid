@@ -16,8 +16,8 @@ function rgb(colour) {
 // to a bead with a smaller projected radius. Use the same conversion
 // for fracture, free drops and the volume deposited back into a hull.
 const contraction=0.84;
-function surface(time=0,seed=0) {
-  return {area:0,base:0,joins:[],flow:fluid.current(time,seed)};
+function surface(time=0) {
+  return {area:0,base:0,joins:[],flow:fluid.create(time)};
 }
 function volume(metal) {
   return metal.base+metal.area/(contraction*contraction);
@@ -255,7 +255,7 @@ function followEdge(j,mask,scale) {
 
 function draw(ctx,renderer,metal,kind,colour,width,time,id) {
   const scale=shape(metal,time);
-  const flow=fluid.advance(metal.flow,time);
+  const flow=metal.flow;
   const joins=[];
   let mask;
   for(const j of metal.joins) {

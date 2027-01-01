@@ -53,12 +53,16 @@ fn hull(p:vec2f,kind:u32)->vec2f {
   d=fuse(d,length(vec2f(q.x,p.y)-lobe)-3.25);
   return vec2f(d,glass);
 }
-fn illuminate(p:vec2f,t:f32,d:f32,glass:f32,tint:vec3f,density:f32)->vec4f {
-  let depth=max(d,-glass);
-  let surface=depth+0.56*sin(0.26*p.x+0.24*p.y-t);
+fn illuminate(p:vec2f,flow:f32,d:f32,glass:f32,tint:vec3f,density:f32)->vec4f {
+  // Round the junction between the inner and outer lips. A sharp max
+  // flips the reflection across a single pixel when the metal moves.
+  let depth=0.5*(d-glass+sqrt((d+glass)*(d+glass)+1.44));
+  // A stationary environment. Only the surface slope and local shear
+  // change the reflection, even when a neighbour disturbs the liquid.
+  let surface=depth+0.46*flow;
   let slope=density*vec2f(dpdx(surface),dpdy(surface));
-  let metal=(silver(p,t,slope,depth-0.5,5.5,0.,0.)+
-             silver(p,t,slope,depth+0.5,5.5,0.,0.))*0.5;
+  let metal=(silver(p,flow,slope,depth-0.5,5.5,0.,0.)+
+             silver(p,flow,slope,depth+0.5,5.5,0.,0.))*0.5;
   let rim=1.-smoothstep(0.,1.9,abs(depth));
   let chrome=pow(metal,vec3f(1.25))*mix(vec3f(1.),tint,0.56)+0.08*tint+rim*0.44*tint;
   let panel=vec3f(0.018,0.052,0.085)+tint*0.075*smoothstep(-12.,0.,glass);
@@ -90,7 +94,7 @@ struct Contact {
   bead:vec4f,   // lift, tangential radius, normal radius, neck
   source:vec4f  // incident tint, exposed fraction
 }
-struct Fusion { info:vec4f, elevation:array<f32,${fluid.cells}>, contacts:array<Contact> }
+struct Fusion { info:vec4f, elevation:array<f32,${fluid.cells}>, flux:array<f32,${fluid.cells}>, contacts:array<Contact> }
 @group(0) @binding(0) var<storage,read> fusion:Fusion;
 
 fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
@@ -101,7 +105,6 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
 @fragment fn coalesce(@builtin(position) pixel:vec4f)->@location(0) vec4f {
   let info=fusion.info;
   let kind=u32(info.x);
-  let t=info.y;
   let pos=pixel.xy/${samples}.-vec2f(${patchWidth/2}.,${patchHeight/2}.);
   let p=vec2f(pos.x/info.z,pos.y);
   // Sample the simulated free surface along the same elliptical coordinate
@@ -109,6 +112,7 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
   let a=atan2(p.y*${fluid.aspect},p.x)*${fluid.cells}./6.2831853+${fluid.cells}.;
   let k=u32(floor(a));
   let wave=mix(fusion.elevation[k%${fluid.cells}u],fusion.elevation[(k+1u)%${fluid.cells}u],fract(a));
+  let flow=mix(fusion.flux[k%${fluid.cells}u],fusion.flux[(k+1u)%${fluid.cells}u],fract(a));
   let normal=normalize(vec2f(p.x,p.y*${fluid.aspect}*${fluid.aspect}));
   let base=hull(p-normal*5.*tanh(wave/5.),kind);
   var d=base.x;
@@ -140,7 +144,7 @@ fn unionSmooth(a:f32,b:f32,r:f32)->f32 {
     }
   }
   // The local slope and current both travel with the simulated metal.
-  let metal=illuminate(p,t+0.55*wave,d,base.y,tint,${samples}.);
+  let metal=illuminate(p,0.6*wave+1.4*tanh(flow/80.),d,base.y,tint,${samples}.);
   return vec4f(mix(metal.rgb,beadLight.rgb*metal.a,beadLight.a),metal.a);
 }`;
 
@@ -186,10 +190,10 @@ function scaleX(kind,labelWidth) {
   return kind>=4?labelWidth/106:Math.max(0.86,labelWidth/82);
 }
 
-function canvasHull(ctx,kind,colour,t=0) {
+function canvasHull(ctx,kind,colour,flow) {
   ctx.save();
   const g=ctx.createLinearGradient(-17,-24,17,24);
-  const seam=0.47+0.08*Math.sin(t);
+  const seam=0.47+0.08*Math.tanh((flow?.flux[fluid.cells/4]||0)/60);
   g.addColorStop(0,'#122536');g.addColorStop(0.1,colour);g.addColorStop(0.18,'#fff');
   g.addColorStop(0.24,'#264662');
   g.addColorStop(seam-0.08,colour); g.addColorStop(seam,'#0c2234');
@@ -271,8 +275,6 @@ function drop(ctx,renderer,x,y,angle,r,stretch,colour,heading=0) {
 
 // The scratch target and upload buffer are reused across ships and frames.
 function drawFusion(ctx,renderer,kind,colour,labelWidth,joins,flow) {
-  // Advect highlights with this hull's current rather than a shared clock.
-  const t=flow.wind.at*(4*Math.PI/fluid.cells)+0.32*flow.height[0]+0.25*flow.height[fluid.cells/4];
   const f=renderer.fusion, device=renderer.device;
   if(!f || renderer.stopped) {
     canvasJoin(ctx,joins,colour);
@@ -285,7 +287,7 @@ function drawFusion(ctx,renderer,kind,colour,labelWidth,joins,flow) {
     }
     const {source,result}=renderer.liquidCanvas;
     source.clearRect(-width/2,-height/2,width,height);
-    canvasHull(source,kind,colour,t);
+    canvasHull(source,kind,colour,flow);
     const base=source.getImageData(0,0,width,height);
     fluid.warp(flow,width,height,base.data,result.data,4);
     source.putImageData(result,0,0);
@@ -295,7 +297,7 @@ function drawFusion(ctx,renderer,kind,colour,labelWidth,joins,flow) {
     ctx.restore();
     return;
   }
-  const start=4+fluid.cells;
+  const start=4+2*fluid.cells;
   const count=start+joins.length*12;
   if(!f.data || f.data.length<count) {
     if(f.buffer)f.buffer.destroy();
@@ -304,8 +306,9 @@ function drawFusion(ctx,renderer,kind,colour,labelWidth,joins,flow) {
     f.group=device.createBindGroup({layout:f.live.getBindGroupLayout(0),
       entries:[{binding:0,resource:{buffer:f.buffer}}]});
   }
-  f.data.set([kind,t,scaleX(kind,labelWidth),joins.length]);
+  f.data.set([kind,0,scaleX(kind,labelWidth),joins.length]);
   f.data.set(flow.height,4);
+  f.data.set(flow.flux,4+fluid.cells);
   for(let i=0;i<joins.length;i++) {
     const j=joins[i];
     f.data.set([j.x,j.y,j.nx,j.ny,j.lift,j.spread,j.thickness,j.bridge,
