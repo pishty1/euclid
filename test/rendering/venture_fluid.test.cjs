@@ -140,8 +140,9 @@ test('unstruck borders travel visibly over a second without jumping each frame',
       });
     }
     const spans=high.map((p,i)=>p-low[i]).sort();
-    assert.ok(spans[cells/2]>2,'median border travel exceeds two pixels');
-    assert.ok(jump<1.5,'motion stays smooth at 60 Hz');
+    const median=spans[cells/2];
+    assert.ok(median>1.2 && median<2.4,'idle travel stays visible and subtle');
+    assert.ok(jump<0.5,'motion stays smooth at 60 Hz');
   }
 });
 

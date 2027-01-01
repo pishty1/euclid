@@ -66,6 +66,9 @@ function load(field,f,x,y,ax,ay,vy,dt,turbulent=false) {
     seed:field.seed^Math.imul(Math.round(x*13+y*31),0x9e3779b1),
     stress:new Float32Array(samples), load:new Float32Array(samples)
   };
+  // Let eddy pressure build over 120 ms so fast changes in shear
+  // do not rattle the rim. Contact impulses bypass this filter.
+  const response=1-Math.exp(-dt/0.12);
   let meanX=0,meanY=0;
   for(let i=0;i<samples;i++) {
     const [c,s]=directions[i];
@@ -81,18 +84,19 @@ function load(field,f,x,y,ax,ay,vy,dt,turbulent=false) {
     const nx=ay*c/len,ny=ax*s/len;
     const into=Math.min(0,u*nx+v*ny), along=v*nx-u*ny;
     // The incoming flow splits around a hull, increasing bow pressure.
-    const dynamic=(turbulent?2:1)*into*into-0.48*along*along;
+    const dynamic=(turbulent?1.5:1)*into*into-0.48*along*along;
     pressure[i*stride]=23800*Math.tanh((dynamic*4.5+accel*ay*s)/23800);
     if(turbulent) {
-      // Correlate pressure over six pixels of relative travel. The
+      // Correlate pressure over ten pixels of relative travel. The
       // variance stays constant across speeds, but the applied load
       // vanishes at rest and saturates for very fast passes.
       const {stress}=f.eddies;
-      const speed2=u*u+v*v, keep=Math.exp(-dt*Math.sqrt(speed2)/6);
+      const speed2=u*u+v*v, keep=Math.exp(-dt*Math.sqrt(speed2)/10);
       stress[i]=keep*stress[i]+Math.sqrt(3*(1-keep*keep))*(2*random(f.eddies)-1);
       // Stagnation at the bow leaves less energy for shear.
       const shear=speed2-0.65*into*into;
-      f.eddies.load[i]=18600*shear/(speed2+169)*stress[i];
+      const target=13200*shear/(speed2+169)*stress[i];
+      f.eddies.load[i]+=response*(target-f.eddies.load[i]);
     }
   }
   if(turbulent) {

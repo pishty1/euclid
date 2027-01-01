@@ -62,8 +62,8 @@ function strike(f,time,x,y,radius,normal,tangent,{ratio=aspect,merge=true}={}) {
   const width=Math.min(merge?9:7,1.35+radius*0.48+5*neck)/dx;
   const load=radius*radius/(radius+2.8);
   const impact=normal/(normal+155);
-  const push=load*(36+196*impact)+neck*(530+950*impact);
-  const slide=(load*130+neck*1100)*tangent/(150+Math.abs(tangent));
+  const push=load*(36+196*impact)+neck*(410+740*impact);
+  const slide=(load*130+neck*860)*tangent/(150+Math.abs(tangent));
   const limit=merge?1850:950;
   for(let i=Math.floor(centre-4*width);i<=centre+4*width;i++) {
     const z=(i+0.5-centre)/width;
